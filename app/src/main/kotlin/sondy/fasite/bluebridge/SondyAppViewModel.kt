@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,6 +62,8 @@ data class CheckoutSessionState(
     val payIdempotencyKey: String = UUID.randomUUID().toString(),
     val loadingQuote: Boolean = false,
     val submittingPayment: Boolean = false,
+    val refreshingOrder: Boolean = false,
+    val quoteNeedsRefresh: Boolean = false,
     val errorMessage: String? = null,
 )
 
@@ -68,7 +71,9 @@ data class SondyUiState(
     val isBooting: Boolean = true,
     val isSignedIn: Boolean = false,
     val isOffline: Boolean = false,
+    val accountBanned: Boolean = false,
     val authBusy: Boolean = false,
+    val awaitingBrowserOAuth: Boolean = false,
     val authError: String? = null,
     val authSuccessWelcomeName: String? = null,
     val pendingOAuthUrl: String? = null,
@@ -82,6 +87,8 @@ data class SondyUiState(
     val quota: QuotaDto? = null,
     val quotaStale: Boolean = false,
     val voices: List<VoiceDto> = emptyList(),
+    val voicesNextCursor: String? = null,
+    val loadingMoreVoices: Boolean = false,
     val orders: List<OrderDto> = emptyList(),
     val ordersNextCursor: String? = null,
     val books: List<BookWithChapters> = emptyList(),
@@ -94,10 +101,14 @@ data class SondyUiState(
 ) {
     val activeOwnerId: String get() = user?.userId ?: ""
 
+    val isAccountBanned: Boolean
+        get() = accountBanned || user?.parsedStatus == UserStatus.BANNED
+
     val commerceEnabled: Boolean
         get() = (meta?.features?.commerceEnabled ?: false) &&
             !(appConfig?.maintenance?.purchase ?: false) &&
-            !(appConfig?.maintenance?.global ?: false)
+            !(appConfig?.maintenance?.global ?: false) &&
+            !isAccountBanned
 
     val builtinGenerationEnabled: Boolean
         get() = (meta?.features?.builtinGenerationEnabled ?: false) &&
@@ -131,11 +142,34 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
     val serverClock: ServerClock get() = app.apiClient.serverClock
 
     private var ownerDataJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var appLinkExchangeInFlight: Boolean = false
+    private var lastForegroundSyncMs: Long = 0L
 
     init {
         app.audioPlayer.connect()
         observePreferences()
+        observeSessionInvalidation()
         bootstrapSession()
+    }
+
+    private fun observeSessionInvalidation() {
+        viewModelScope.launch {
+            app.sessionInvalidatedEvents.collect {
+                if (_uiState.value.isSignedIn) {
+                    app.audioPlayer.stopAndClear()
+                    ownerDataJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            isSignedIn = false,
+                            authBusy = false,
+                            awaitingBrowserOAuth = false,
+                            authError = "登录会话已过期或已在其他设备失效，请重新登录",
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun observePreferences() {
@@ -150,12 +184,16 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         viewModelScope.launch {
             val tokens = app.sessionStore.readTokens()
             val cachedUser = app.sessionStore.readCachedUser()
+            if (appLinkExchangeInFlight) {
+                return@launch
+            }
             if (tokens != null && cachedUser != null) {
                 _uiState.update {
                     it.copy(
                         isBooting = false,
                         isSignedIn = true,
                         user = cachedUser,
+                        accountBanned = cachedUser.parsedStatus == UserStatus.BANNED,
                     )
                 }
                 bindOwnerLocalData(cachedUser.userId)
@@ -163,6 +201,27 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
             } else {
                 _uiState.update { it.copy(isBooting = false, isSignedIn = false) }
                 refreshPublicRemoteData()
+            }
+        }
+    }
+
+    fun onAppForegrounded() {
+        viewModelScope.launch {
+            val st = _uiState.value
+            if (!st.isSignedIn) {
+                if (st.awaitingBrowserOAuth && !appLinkExchangeInFlight) {
+                    // Brief grace window so an App Link intent delivered right alongside ON_RESUME wins cleanly
+                    delay(1200L)
+                    if (!_uiState.value.isSignedIn && !appLinkExchangeInFlight && _uiState.value.awaitingBrowserOAuth) {
+                        _uiState.update { it.copy(awaitingBrowserOAuth = false, authBusy = false) }
+                    }
+                }
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastForegroundSyncMs >= 20_000L) {
+                lastForegroundSyncMs = now
+                refreshAllRemoteData()
             }
         }
     }
@@ -286,7 +345,13 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                             createdAtMs = System.currentTimeMillis(),
                         ),
                     )
-                    _uiState.update { it.copy(authBusy = false, pendingOAuthUrl = url) }
+                    _uiState.update {
+                        it.copy(
+                            authBusy = false,
+                            awaitingBrowserOAuth = true,
+                            pendingOAuthUrl = url,
+                        )
+                    }
                     onLaunchUrl(url)
                 }
                 is ApiResult.Failure -> {
@@ -301,60 +366,110 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         }
     }
 
+    fun cancelWaitingOAuth() {
+        viewModelScope.launch {
+            app.sessionStore.clearPendingOAuth()
+            _uiState.update {
+                it.copy(
+                    authBusy = false,
+                    awaitingBrowserOAuth = false,
+                    pendingOAuthUrl = null,
+                    authError = null,
+                )
+            }
+        }
+    }
+
     fun handleAppLinkCallback(uri: Uri) {
         viewModelScope.launch {
-            val pending = app.sessionStore.readPendingOAuth()
-            val parsed = AppLinkCallbackParser.parse(
-                rawUri = uri.toString(),
-                expectedHost = BuildConfig.APP_LINK_HOST,
-                expectedPath = BuildConfig.APP_LINK_PATH,
-                pendingLoginId = pending?.loginId,
-            )
-            when (parsed) {
-                is AppLinkCallbackResult.OAuthFailed -> {
-                    app.sessionStore.clearPendingOAuth()
-                    _uiState.update {
-                        it.copy(authBusy = false, authError = "GitHub 授权未完成或已取消，请重试")
-                    }
-                }
-                is AppLinkCallbackResult.Rejected -> {
-                    _uiState.update { it.copy(authBusy = false, authError = parsed.reason) }
-                }
-                is AppLinkCallbackResult.Success -> {
-                    if (pending == null) {
-                        _uiState.update { it.copy(authBusy = false, authError = "登录状态已失效，请重新发起登录") }
-                        return@launch
-                    }
-                    if (app.apiClient.serverClock.isExpired(pending.expiresAt)) {
+            appLinkExchangeInFlight = true
+            try {
+                val pending = app.sessionStore.readPendingOAuth()
+                val parsed = AppLinkCallbackParser.parse(
+                    rawUri = uri.toString(),
+                    expectedHost = BuildConfig.APP_LINK_HOST,
+                    expectedPath = BuildConfig.APP_LINK_PATH,
+                    pendingLoginId = pending?.loginId,
+                )
+                when (parsed) {
+                    is AppLinkCallbackResult.OAuthFailed -> {
                         app.sessionStore.clearPendingOAuth()
-                        _uiState.update { it.copy(authBusy = false, authError = "登录会话已超时，请重新授权") }
-                        return@launch
+                        _uiState.update {
+                            it.copy(
+                                isBooting = false,
+                                authBusy = false,
+                                awaitingBrowserOAuth = false,
+                                authError = "GitHub 授权未完成或已取消，请重试",
+                            )
+                        }
                     }
-                    _uiState.update { it.copy(authBusy = true, authError = null) }
-                    // Consume pending state immediately so handoffCode is never replayed
-                    app.sessionStore.clearPendingOAuth()
-                    when (val ex = app.apiClient.exchangeMobileLogin(parsed.loginId, parsed.handoffCode, pending.codeVerifier)) {
-                        is ApiResult.Success -> {
-                            val user = ex.data.user
-                            app.sessionStore.saveCachedUser(user)
+                    is AppLinkCallbackResult.Rejected -> {
+                        _uiState.update {
+                            it.copy(
+                                isBooting = false,
+                                authBusy = false,
+                                awaitingBrowserOAuth = false,
+                                authError = parsed.reason,
+                            )
+                        }
+                    }
+                    is AppLinkCallbackResult.Success -> {
+                        if (pending == null) {
                             _uiState.update {
                                 it.copy(
+                                    isBooting = false,
                                     authBusy = false,
-                                    isSignedIn = true,
-                                    user = user,
-                                    authSuccessWelcomeName = user.githubLogin,
+                                    awaitingBrowserOAuth = false,
+                                    authError = "登录状态已失效，请重新发起登录",
                                 )
                             }
-                            bindOwnerLocalData(user.userId)
-                            refreshAllRemoteData()
+                            return@launch
                         }
-                        is ApiResult.Failure -> {
-                            _uiState.update {
-                                it.copy(authBusy = false, authError = ex.userFacingMessage())
+                        // Always delegate handoff expiry validation to Cloud (avoids cold-start device clock skew)
+                        _uiState.update {
+                            it.copy(
+                                isBooting = false,
+                                authBusy = true,
+                                awaitingBrowserOAuth = false,
+                                authError = null,
+                            )
+                        }
+                        // Consume pending state immediately so handoffCode is never replayed
+                        app.sessionStore.clearPendingOAuth()
+                        when (val ex = app.apiClient.exchangeMobileLogin(parsed.loginId, parsed.handoffCode, pending.codeVerifier)) {
+                            is ApiResult.Success -> {
+                                val user = ex.data.user
+                                app.sessionStore.saveCachedUser(user)
+                                lastForegroundSyncMs = System.currentTimeMillis()
+                                _uiState.update {
+                                    it.copy(
+                                        isBooting = false,
+                                        authBusy = false,
+                                        awaitingBrowserOAuth = false,
+                                        isSignedIn = true,
+                                        user = user,
+                                        accountBanned = user.parsedStatus == UserStatus.BANNED,
+                                        authSuccessWelcomeName = user.githubLogin,
+                                    )
+                                }
+                                bindOwnerLocalData(user.userId)
+                                refreshAllRemoteData()
+                            }
+                            is ApiResult.Failure -> {
+                                _uiState.update {
+                                    it.copy(
+                                        isBooting = false,
+                                        authBusy = false,
+                                        awaitingBrowserOAuth = false,
+                                        authError = ex.userFacingMessage(),
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            } finally {
+                appLinkExchangeInFlight = false
             }
         }
     }
@@ -401,15 +516,42 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
             val voicesRes = app.apiClient.getVoices(limit = 100)
 
             val networkDown = listOf(metaRes, cfgRes).all { it is ApiResult.Failure && it.isNetworkError }
+            val voicesSuccess = voicesRes as? ApiResult.Success
             _uiState.update { st ->
                 st.copy(
                     isOffline = networkDown,
                     meta = (metaRes as? ApiResult.Success)?.data ?: st.meta,
                     appConfig = (cfgRes as? ApiResult.Success)?.data ?: st.appConfig,
                     latestRelease = (relRes as? ApiResult.Success)?.data ?: st.latestRelease,
-                    voices = (voicesRes as? ApiResult.Success)?.data?.items?.filter { it.enabled }
+                    voices = voicesSuccess?.data?.items?.filter { it.enabled }
                         ?.sortedBy { it.sortOrder } ?: st.voices,
+                    voicesNextCursor = if (voicesSuccess != null) voicesSuccess.data.nextCursor else st.voicesNextCursor,
                 )
+            }
+        }
+    }
+
+    fun loadMoreVoices() {
+        val cursor = _uiState.value.voicesNextCursor
+        if (cursor.isNullOrBlank() || _uiState.value.loadingMoreVoices) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingMoreVoices = true) }
+            when (val res = app.apiClient.getVoices(cursor = cursor, limit = 100)) {
+                is ApiResult.Success -> {
+                    _uiState.update { st ->
+                        val existingIds = st.voices.mapTo(HashSet()) { it.voiceId }
+                        val added = res.data.items.filter { it.enabled && it.voiceId !in existingIds }
+                        st.copy(
+                            voices = (st.voices + added).sortedBy { it.sortOrder },
+                            voicesNextCursor = res.data.nextCursor,
+                            loadingMoreVoices = false,
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update { it.copy(loadingMoreVoices = false) }
+                    showToast(res.userFacingMessage())
+                }
             }
         }
     }
@@ -433,14 +575,23 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 return@launch
             }
 
+            val anyBanned = listOf(meRes, subRes, plansRes, quotaRes).any {
+                it is ApiResult.Failure && it.code == ApiErrorCode.ACCOUNT_BANNED
+            } || ((meRes as? ApiResult.Success)?.data?.parsedStatus == UserStatus.BANNED)
+
             if (meRes is ApiResult.Success) {
                 app.sessionStore.saveCachedUser(meRes.data)
+            }
+
+            if (subRes is ApiResult.Success && !subRes.data.entitlements.canUseCustomModels) {
+                fallbackCustomModelsToBuiltin(_uiState.value.activeOwnerId)
             }
 
             val isOfflineNow = listOf(meRes, subRes, quotaRes).all { it is ApiResult.Failure && it.isNetworkError }
             _uiState.update { st ->
                 st.copy(
                     isOffline = isOfflineNow,
+                    accountBanned = anyBanned,
                     user = (meRes as? ApiResult.Success)?.data ?: st.user,
                     subscription = (subRes as? ApiResult.Success)?.data ?: st.subscription,
                     plans = (plansRes as? ApiResult.Success)?.data?.items ?: st.plans,
@@ -451,6 +602,19 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
             }
             if (!isOfflineNow) {
                 app.prefsStore.setLastSyncEpochMs(System.currentTimeMillis())
+            }
+        }
+    }
+
+    private suspend fun fallbackCustomModelsToBuiltin(ownerId: String) = withContext(Dispatchers.IO) {
+        if (ownerId.isBlank()) return@withContext
+        val dao = app.database.modelProfileDao()
+        listOf("LLM", "TTS").forEach { kind ->
+            val profiles = dao.getProfilesByKind(ownerId, kind)
+            val selected = profiles.firstOrNull { it.selected }
+            val builtin = profiles.firstOrNull { it.isBuiltin }
+            if (selected != null && !selected.isBuiltin && builtin != null) {
+                dao.selectProfile(ownerId, kind, builtin.profileId)
             }
         }
     }
@@ -521,19 +685,35 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
 
     fun submitRedemptionPayment(redemptionCode: String, onCompleted: (OrderDto) -> Unit) {
         val cleanCode = redemptionCode.trim()
-        if (cleanCode.isEmpty()) {
-            _uiState.update { it.copy(checkout = it.checkout?.copy(errorMessage = "请输入兑换凭证")) }
+        if (cleanCode.length < 8) {
+            _uiState.update { it.copy(checkout = it.checkout?.copy(errorMessage = "请输入完整兑换凭证（至少 8 位）")) }
             return
         }
         viewModelScope.launch {
             val session = _uiState.value.checkout ?: return@launch
-            _uiState.update { it.copy(checkout = session.copy(submittingPayment = true, errorMessage = null)) }
+            _uiState.update {
+                it.copy(
+                    checkout = session.copy(
+                        submittingPayment = true,
+                        quoteNeedsRefresh = false,
+                        errorMessage = null,
+                    ),
+                )
+            }
 
             // Step 1: Ensure order exists using stable idempotency key for this quote
             val order = session.order ?: run {
                 val quote = session.quote
                 if (quote == null) {
-                    _uiState.update { it.copy(checkout = it.checkout?.copy(submittingPayment = false, errorMessage = "请先获取最新报价")) }
+                    _uiState.update {
+                        it.copy(
+                            checkout = it.checkout?.copy(
+                                submittingPayment = false,
+                                quoteNeedsRefresh = true,
+                                errorMessage = "请先获取最新报价",
+                            ),
+                        )
+                    }
                     return@launch
                 }
                 when (val createRes = app.apiClient.createOrder(quote.quoteId, session.orderIdempotencyKey)) {
@@ -542,8 +722,16 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                         createRes.data
                     }
                     is ApiResult.Failure -> {
+                        val stale = createRes.code == ApiErrorCode.QUOTE_EXPIRED ||
+                            createRes.code == ApiErrorCode.QUOTE_STALE
                         _uiState.update {
-                            it.copy(checkout = it.checkout?.copy(submittingPayment = false, errorMessage = createRes.userFacingMessage()))
+                            it.copy(
+                                checkout = it.checkout?.copy(
+                                    submittingPayment = false,
+                                    quoteNeedsRefresh = stale,
+                                    errorMessage = createRes.userFacingMessage(),
+                                ),
+                            )
                         }
                         return@launch
                     }
@@ -553,18 +741,18 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
             // Step 2: Pay order with redemption code using independent payment idempotency key
             val payKey = _uiState.value.checkout?.payIdempotencyKey ?: UUID.randomUUID().toString()
             when (val payRes = app.apiClient.payOrderWithRedemption(order.orderId, cleanCode, payKey)) {
-                is ApiResult.Success -> handleOrderStateAfterPayment(payRes.data, onCompleted)
+                is ApiResult.Success -> handleOrderStateAfterPayment(payRes.data, allowAutoPoll = true, onCompleted = onCompleted)
                 is ApiResult.Failure -> {
                     if (payRes.isNetworkError || payRes.code == ApiErrorCode.FULFILLMENT_PENDING || payRes.code == ApiErrorCode.IDEMPOTENCY_CONFLICT) {
                         // Unknown payment state: query original order rather than creating a new one
                         when (val pollRes = app.apiClient.getOrder(order.orderId)) {
-                            is ApiResult.Success -> handleOrderStateAfterPayment(pollRes.data, onCompleted)
+                            is ApiResult.Success -> handleOrderStateAfterPayment(pollRes.data, allowAutoPoll = true, onCompleted = onCompleted)
                             is ApiResult.Failure -> {
                                 _uiState.update {
                                     it.copy(
                                         checkout = it.checkout?.copy(
                                             submittingPayment = false,
-                                            errorMessage = "支付状态待确认，请在订单记录中查看原订单，切勿重复提交",
+                                            errorMessage = "支付状态待确认，请点击「刷新订单状态」或在订单记录中查看原订单，切勿重复提交",
                                         ),
                                     )
                                 }
@@ -588,7 +776,54 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         }
     }
 
-    private suspend fun handleOrderStateAfterPayment(order: OrderDto, onCompleted: (OrderDto) -> Unit) {
+    fun refreshCheckoutOrderStatus(onCompleted: (OrderDto) -> Unit) {
+        val orderId = _uiState.value.checkout?.order?.orderId ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(checkout = it.checkout?.copy(refreshingOrder = true, errorMessage = null)) }
+            when (val res = app.apiClient.getOrder(orderId)) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(checkout = it.checkout?.copy(refreshingOrder = false)) }
+                    handleOrderStateAfterPayment(res.data, allowAutoPoll = false, onCompleted = onCompleted)
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            checkout = it.checkout?.copy(
+                                refreshingOrder = false,
+                                errorMessage = res.userFacingMessage(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshSingleOrder(orderId: String) {
+        viewModelScope.launch {
+            when (val res = app.apiClient.getOrder(orderId)) {
+                is ApiResult.Success -> {
+                    val updated = res.data
+                    _uiState.update { st ->
+                        st.copy(orders = st.orders.map { if (it.orderId == orderId) updated else it })
+                    }
+                    if (updated.parsedStatus == AppOrderStatus.COMPLETED) {
+                        refreshAllRemoteData()
+                        showToast("订单已履约完成")
+                    } else {
+                        showToast("当前状态：${updated.parsedStatus.displayLabel}")
+                    }
+                }
+                is ApiResult.Failure -> showToast(res.userFacingMessage())
+            }
+        }
+    }
+
+    private suspend fun handleOrderStateAfterPayment(
+        order: OrderDto,
+        allowAutoPoll: Boolean,
+        onCompleted: (OrderDto) -> Unit,
+    ) {
         _uiState.update { it.copy(checkout = it.checkout?.copy(order = order, submittingPayment = false)) }
         when (order.parsedStatus) {
             AppOrderStatus.COMPLETED -> {
@@ -596,8 +831,28 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 onCompleted(order)
             }
             AppOrderStatus.PAID_PENDING_FULFILLMENT, AppOrderStatus.PAYMENT_VERIFYING -> {
+                if (allowAutoPoll) {
+                    repeat(3) {
+                        delay(2000L)
+                        val latest = (app.apiClient.getOrder(order.orderId) as? ApiResult.Success)?.data
+                        if (latest != null) {
+                            _uiState.update { it.copy(checkout = it.checkout?.copy(order = latest)) }
+                            if (latest.parsedStatus == AppOrderStatus.COMPLETED) {
+                                refreshAllRemoteData()
+                                onCompleted(latest)
+                                return
+                            }
+                            if (latest.parsedStatus == AppOrderStatus.FULFILLMENT_ERROR) {
+                                _uiState.update {
+                                    it.copy(checkout = it.checkout?.copy(errorMessage = "订单履约异常（${latest.fulfillmentErrorCode ?: "未知"}），请联系支持核实"))
+                                }
+                                return
+                            }
+                        }
+                    }
+                }
                 _uiState.update {
-                    it.copy(checkout = it.checkout?.copy(errorMessage = "支付已确认，正在履约中，请稍后点击查询订单状态"))
+                    it.copy(checkout = it.checkout?.copy(errorMessage = "支付已确认，正在履约中，可点击下方「刷新订单状态」确认最新进度"))
                 }
             }
             AppOrderStatus.FULFILLMENT_ERROR -> {

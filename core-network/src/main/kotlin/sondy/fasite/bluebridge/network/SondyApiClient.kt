@@ -46,7 +46,9 @@ class SondyApiClient(
     val serverClock: ServerClock = ServerClock(),
     private val okHttpClient: OkHttpClient = defaultClient(),
     private val onSessionInvalidated: suspend () -> Unit = {},
+    appVersion: String = DEFAULT_APP_VERSION,
 ) {
+    private val userAgent = "SondyAndroid/$appVersion"
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
     private val baseHttpUrl = normalizedBaseUrl.toHttpUrl()
     private val refreshMutex = Mutex()
@@ -327,7 +329,7 @@ class SondyApiClient(
             .url(url)
             .get()
             .header("Accept", "application/json")
-            .header("User-Agent", USER_AGENT)
+            .header("User-Agent", userAgent)
             .build()
         try {
             okHttpClient.newCall(request).execute().use { response ->
@@ -426,7 +428,7 @@ class SondyApiClient(
         val builder = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
-            .header("User-Agent", USER_AGENT)
+            .header("User-Agent", userAgent)
 
         // Strict origin check: never attach Sondy Bearer token to any foreign host
         if (!accessToken.isNullOrBlank() &&
@@ -525,7 +527,7 @@ class SondyApiClient(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private const val USER_AGENT = "SondyAndroid/0.1.0-foundation.1"
+        private const val DEFAULT_APP_VERSION = "0.1.0-foundation.2"
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)

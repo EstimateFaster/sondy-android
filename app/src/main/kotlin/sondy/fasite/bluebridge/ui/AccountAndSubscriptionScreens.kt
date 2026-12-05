@@ -138,7 +138,9 @@ fun ProfileScreen(
             }
         }
 
-        if (uiState.isOffline) {
+        if (uiState.isAccountBanned) {
+            item { SondyOfflineBanner("当前账户已被限制访问，本地作品与音频仍可继续收听与导出") }
+        } else if (uiState.isOffline) {
             item { SondyOfflineBanner("离线状态 · 权益与额度暂未刷新") }
         }
 
@@ -398,6 +400,7 @@ fun CheckoutScreen(
     onBack: () -> Unit,
     onRetryQuote: () -> Unit,
     onSubmitRedemption: (String, (OrderDto) -> Unit) -> Unit,
+    onRefreshOrderStatus: ((OrderDto) -> Unit) -> Unit = {},
     onDone: () -> Unit,
 ) {
     val colors = SondyTheme.colors
@@ -527,8 +530,34 @@ fun CheckoutScreen(
 
             Spacer(Modifier.weight(1f))
 
-            if (quote == null && existingOrder == null) {
-                SondyButton(text = "重新获取报价", style = ButtonStyle.ACCENT, onClick = onRetryQuote, modifier = Modifier.fillMaxWidth())
+            val orderNeedsPolling = existingOrder != null && (
+                existingOrder.parsedStatus == AppOrderStatus.PAYMENT_VERIFYING ||
+                    existingOrder.parsedStatus == AppOrderStatus.PAID_PENDING_FULFILLMENT ||
+                    existingOrder.parsedStatus == AppOrderStatus.FULFILLMENT_ERROR
+                )
+            val quoteExpired = quote != null && existingOrder == null &&
+                (session.quoteNeedsRefresh || serverClock.isExpired(quote.expiresAt))
+
+            if ((quote == null && existingOrder == null) || quoteExpired) {
+                SondyButton(
+                    text = "重新获取报价",
+                    style = ButtonStyle.ACCENT,
+                    onClick = onRetryQuote,
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+                )
+            } else if (orderNeedsPolling) {
+                SondyButton(
+                    text = if (session.refreshingOrder) "正在查询…" else "刷新订单状态",
+                    style = ButtonStyle.ACCENT,
+                    loading = session.refreshingOrder,
+                    height = 52.dp,
+                    onClick = {
+                        onRefreshOrderStatus { ord ->
+                            completedOrder = ord
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+                )
             } else {
                 val amountMinor = quote?.amountMinor ?: existingOrder!!.amountMinor
                 Row(
@@ -835,14 +864,24 @@ fun OrdersHistoryScreen(
     uiState: SondyUiState,
     serverClock: ServerClock,
     onBack: () -> Unit,
+    onRefresh: () -> Unit = {},
     onLoadMore: () -> Unit,
     onResumeOrder: (OrderDto) -> Unit,
+    onRefreshOrder: (String) -> Unit = {},
     onCancelOrder: (String) -> Unit,
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     Column(modifier = Modifier.fillMaxSize().background(colors.paper)) {
-        SondyTopBar(title = "订单记录", onBack = onBack)
+        SondyTopBar(
+            title = "订单记录",
+            onBack = onBack,
+            trailing = {
+                IconButton(onClick = onRefresh) {
+                    SondyIcon(SondyIconName.Refresh, size = 18.dp, tint = colors.ink2)
+                }
+            },
+        )
         if (uiState.orders.isEmpty()) {
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 SondyEmptyState(title = "暂无订单", body = "订阅购买、续费或升级记录会显示在这里。")
@@ -889,6 +928,13 @@ fun OrdersHistoryScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SondyButton(text = "去支付", style = ButtonStyle.ACCENT, height = 36.dp, onClick = { onResumeOrder(ord) })
                                 SondyButton(text = "取消订单", style = ButtonStyle.GHOST, height = 36.dp, onClick = { onCancelOrder(ord.orderId) })
+                            }
+                        } else if (status == AppOrderStatus.PAYMENT_VERIFYING ||
+                            status == AppOrderStatus.PAID_PENDING_FULFILLMENT ||
+                            status == AppOrderStatus.FULFILLMENT_ERROR
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SondyButton(text = "刷新状态", style = ButtonStyle.GHOST, height = 36.dp, onClick = { onRefreshOrder(ord.orderId) })
                             }
                         }
                     }

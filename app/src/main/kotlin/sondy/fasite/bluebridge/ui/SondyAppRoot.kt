@@ -8,8 +8,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -17,6 +19,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -62,6 +67,17 @@ fun SondyAppRoot(
     val playerState by viewModel.playerState.collectAsState()
     val auditionVoiceId by viewModel.auditionVoiceId.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppForegrounded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var showSplash by remember { mutableStateOf(true) }
     LaunchedEffect(uiState.isBooting) {
@@ -94,8 +110,10 @@ fun SondyAppRoot(
             if (!uiState.isSignedIn) {
                 WelcomeAuthScreen(
                     authBusy = uiState.authBusy,
+                    awaitingBrowserOAuth = uiState.awaitingBrowserOAuth,
                     authError = uiState.authError,
                     onStartGitHubLogin = { viewModel.startGitHubOAuth(openCustomTab) },
+                    onCancelWaiting = { viewModel.cancelWaitingOAuth() },
                     onDismissError = { viewModel.clearAuthError() },
                 )
             } else {
@@ -117,6 +135,45 @@ fun SondyAppRoot(
             }
 
             SondySplashOverlay(visible = showSplash)
+
+            // Mandatory update dialog when Cloud reports updateRequired == true
+            val mandatoryRelease = uiState.latestRelease?.takeIf { it.updateRequired && it.release != null }?.release
+            if (!showSplash && mandatoryRelease != null) {
+                val dialogColors = SondyTheme.colors
+                val dialogType = SondyTheme.typography
+                AlertDialog(
+                    onDismissRequest = { /* Mandatory update cannot be dismissed */ },
+                    containerColor = dialogColors.surface2,
+                    title = {
+                        Text(
+                            text = "需要更新到 ${mandatoryRelease.versionName}",
+                            fontFamily = dialogType.serifFamily,
+                            fontSize = 21.sp,
+                            color = dialogColors.ink,
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = mandatoryRelease.releaseNotes.joinToString("\n")
+                                .ifBlank { "当前版本已不再受支持，请通过 GitHub Releases 下载并安装最新版本。" },
+                            style = dialogType.sub,
+                            color = dialogColors.ink2,
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val url = mandatoryRelease.downloadUrl
+                                if (url.startsWith("https://")) {
+                                    openCustomTab(url)
+                                }
+                            },
+                        ) {
+                            Text("前往下载", color = dialogColors.accent, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                )
+            }
 
             // Toast Pill Overlay
             val colors = SondyTheme.colors
@@ -160,6 +217,17 @@ private fun SignedInScaffold(
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppForegrounded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: SondyRoutes.HOME
 
@@ -431,6 +499,9 @@ private fun SignedInScaffold(
                     onSubmitRedemption = { code, onCompleted ->
                         viewModel.submitRedemptionPayment(code, onCompleted)
                     },
+                    onRefreshOrderStatus = { onCompleted ->
+                        viewModel.refreshCheckoutOrderStatus(onCompleted)
+                    },
                     onDone = {
                         viewModel.clearCheckout()
                         navController.popBackStack()
@@ -443,11 +514,13 @@ private fun SignedInScaffold(
                     uiState = uiState,
                     serverClock = viewModel.serverClock,
                     onBack = { navController.popBackStack() },
+                    onRefresh = { viewModel.loadOrders(false) },
                     onLoadMore = { viewModel.loadOrders(true) },
                     onResumeOrder = { ord ->
                         viewModel.resumeExistingOrderForPayment(ord)
                         navController.navigate(SondyRoutes.CHECKOUT)
                     },
+                    onRefreshOrder = { viewModel.refreshSingleOrder(it) },
                     onCancelOrder = { viewModel.cancelPendingOrder(it) },
                 )
             }
@@ -481,9 +554,12 @@ private fun SignedInScaffold(
                 VoicesScreen(
                     voices = uiState.voices,
                     auditionVoiceId = auditionVoiceId,
+                    hasMore = !uiState.voicesNextCursor.isNullOrBlank(),
+                    loadingMore = uiState.loadingMoreVoices,
                     onBack = { navController.popBackStack() },
                     onToggleAudition = { viewModel.toggleVoiceAudition(it) },
                     onRefresh = { viewModel.refreshPublicRemoteData() },
+                    onLoadMore = { viewModel.loadMoreVoices() },
                 )
             }
 

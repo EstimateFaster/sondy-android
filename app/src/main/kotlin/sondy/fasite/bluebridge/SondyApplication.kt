@@ -4,6 +4,9 @@ import android.app.Application
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import sondy.fasite.bluebridge.data.db.SondyDatabase
 import sondy.fasite.bluebridge.data.prefs.AppPreferencesStore
@@ -19,6 +22,8 @@ import sondy.fasite.bluebridge.player.SondyAudioPlayer
 class SondyApplication : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _sessionInvalidatedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val sessionInvalidatedEvents: SharedFlow<Unit> = _sessionInvalidatedEvents.asSharedFlow()
 
     lateinit var database: SondyDatabase
         private set
@@ -53,6 +58,10 @@ class SondyApplication : Application() {
         apiClient = SondyApiClient(
             baseUrl = BuildConfig.CLOUD_BASE_URL,
             tokenStore = sessionStore,
+            onSessionInvalidated = {
+                _sessionInvalidatedEvents.tryEmit(Unit)
+            },
+            appVersion = BuildConfig.VERSION_NAME,
         )
 
         appScope.launch {

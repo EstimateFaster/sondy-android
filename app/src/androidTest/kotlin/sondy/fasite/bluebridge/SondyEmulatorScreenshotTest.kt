@@ -221,7 +221,13 @@ class SondyEmulatorScreenshotTest {
                 UsageQuotaScreen(ui, clock, {}, {}, {})
             },
             Triple("13_voices_light", ThemeMode.LIGHT) {
-                VoicesScreen(ui.voices, null, {}, {}, {})
+                VoicesScreen(
+                    voices = ui.voices,
+                    auditionVoiceId = null,
+                    onBack = {},
+                    onToggleAudition = {},
+                    onRefresh = {},
+                )
             },
             Triple("14_custom_models_light", ThemeMode.LIGHT) {
                 CustomModelsScreen(ui, {}, {}, { _, _ -> }, { _, _, _, _, _, _, _ -> }, { _, _, _, _, _, _, _, _, _, _ -> }, { _, _ -> })

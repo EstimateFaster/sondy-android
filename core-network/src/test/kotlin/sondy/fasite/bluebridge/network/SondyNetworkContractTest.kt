@@ -12,6 +12,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -330,5 +331,49 @@ class SondyNetworkContractTest {
         requiredAppPaths.forEach { p ->
             assertTrue("Missing contract path $p", paths.contains(p))
         }
+    }
+
+    @Test
+    fun refreshFailure401ClearsTokensAndTriggersInvalidationCallback() = runTest {
+        val invalidated = AtomicInteger(0)
+        val client = SondyApiClient(
+            baseUrl = server.url("/").toString(),
+            tokenStore = tokenStore,
+            onSessionInvalidated = { invalidated.incrementAndGet() },
+            appVersion = "0.1.0-foundation.2",
+        )
+        tokenStore.current = StoredTokens("at_stale", "rt_replayed", "2026-12-05T08:00:00Z", "2027-01-05T08:00:00Z", "u_1")
+        server.enqueue(
+            MockResponse().setResponseCode(401).setBody(
+                """{"error":{"code":"SESSION_EXPIRED","message":"expired","details":{}},"requestId":"req_1","serverTime":"2026-12-05T08:40:00Z"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(401).setBody(
+                """{"error":{"code":"SESSION_EXPIRED","message":"family revoked","details":{}},"requestId":"req_2","serverTime":"2026-12-05T08:40:01Z"}""",
+            ),
+        )
+        val res = client.getMe()
+        assertTrue(res is ApiResult.Failure)
+        assertNull(tokenStore.current)
+        assertEquals(1, invalidated.get())
+        val firstReq = server.takeRequest()
+        assertEquals("SondyAndroid/0.1.0-foundation.2", firstReq.getHeader("User-Agent"))
+    }
+
+    @Test
+    fun accountBannedErrorIsParsedDistinctlyWithoutClearingLocalData() = runTest {
+        tokenStore.current = StoredTokens("at_1", "rt_1", "2026-12-05T09:00:00Z", "2027-01-05T09:00:00Z", "u_1")
+        server.enqueue(
+            MockResponse().setResponseCode(403).setBody(
+                """{"error":{"code":"ACCOUNT_BANNED","message":"账号已被限制","details":{}},"requestId":"req_ban","serverTime":"2026-12-05T08:45:00Z"}""",
+            ),
+        )
+        val res = api.getMe()
+        assertTrue(res is ApiResult.Failure)
+        val fail = res as ApiResult.Failure
+        assertEquals(403, fail.httpStatus)
+        assertEquals(ApiErrorCode.ACCOUNT_BANNED, fail.code)
+        assertNotNull(tokenStore.current)
     }
 }

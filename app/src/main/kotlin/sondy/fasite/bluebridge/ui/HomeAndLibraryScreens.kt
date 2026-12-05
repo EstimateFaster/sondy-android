@@ -142,7 +142,9 @@ fun HomeScreen(
             }
         }
 
-        if (uiState.isOffline) {
+        if (uiState.isAccountBanned) {
+            item { SondyOfflineBanner("当前账户已被限制访问，本地作品与音频仍可继续收听与导出") }
+        } else if (uiState.isOffline) {
             item { SondyOfflineBanner() }
         }
 

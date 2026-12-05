@@ -38,6 +38,8 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         val data = intent?.data ?: return
         if (intent.action == Intent.ACTION_VIEW) {
+            // Clear consumed intent data so configuration changes never replay a one-time handoff
+            intent.data = null
             appViewModel.handleAppLinkCallback(data)
         }
     }

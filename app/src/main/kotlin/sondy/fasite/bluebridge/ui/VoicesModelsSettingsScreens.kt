@@ -42,9 +42,12 @@ import sondy.fasite.bluebridge.network.dto.VoiceDto
 fun VoicesScreen(
     voices: List<VoiceDto>,
     auditionVoiceId: String?,
+    hasMore: Boolean = false,
+    loadingMore: Boolean = false,
     onBack: () -> Unit,
     onToggleAudition: (VoiceDto) -> Unit,
     onRefresh: () -> Unit,
+    onLoadMore: () -> Unit = {},
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
@@ -188,6 +191,17 @@ fun VoicesScreen(
                     }
                 }
             }
+            if (hasMore) {
+                item {
+                    SondyButton(
+                        text = if (loadingMore) "加载中…" else "加载更多音色",
+                        style = ButtonStyle.GHOST,
+                        loading = loadingMore,
+                        onClick = onLoadMore,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
     }
 }
@@ -317,6 +331,17 @@ fun BookRolesScreen(
                             }
                         }
                     }
+                }
+            }
+            if (hasMore) {
+                item {
+                    SondyButton(
+                        text = if (loadingMore) "加载中…" else "加载更多音色",
+                        style = ButtonStyle.GHOST,
+                        loading = loadingMore,
+                        onClick = onLoadMore,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -1036,6 +1061,17 @@ fun AnnouncementsScreen(
                         Text(ann.body, style = type.body, color = colors.ink2)
                         Text(serverClock.formatDateCn(ann.startAt), style = type.caption, color = colors.ink3)
                     }
+                }
+            }
+            if (hasMore) {
+                item {
+                    SondyButton(
+                        text = if (loadingMore) "加载中…" else "加载更多音色",
+                        style = ButtonStyle.GHOST,
+                        loading = loadingMore,
+                        onClick = onLoadMore,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }

@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import sondy.fasite.bluebridge.BuildConfig
 import sondy.fasite.bluebridge.designsystem.*
 
 @Composable
@@ -70,8 +71,10 @@ fun SondySplashOverlay(
 @Composable
 fun WelcomeAuthScreen(
     authBusy: Boolean,
+    awaitingBrowserOAuth: Boolean = false,
     authError: String?,
     onStartGitHubLogin: () -> Unit,
+    onCancelWaiting: () -> Unit = {},
     onDismissError: () -> Unit,
 ) {
     val colors = SondyTheme.colors
@@ -106,6 +109,20 @@ fun WelcomeAuthScreen(
                     fontWeight = FontWeight.Medium,
                     color = Color(0xFFF4F0E7),
                 )
+                if (BuildConfig.ENV_NAME != "production" || BuildConfig.ENABLE_DEBUG_TOOLS) {
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x26F4F0E7),
+                    ) {
+                        Text(
+                            text = "${BuildConfig.ENV_NAME.uppercase()}${if (BuildConfig.ENABLE_DEBUG_TOOLS) " · DEBUG" else ""} · ${BuildConfig.APP_LINK_HOST}",
+                            style = type.mono.copy(fontSize = 11.sp),
+                            color = Color(0xD9F4F0E7),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -178,12 +195,29 @@ fun WelcomeAuthScreen(
 
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "首次使用需在浏览器中完成 GitHub 授权",
+                    text = if (awaitingBrowserOAuth) {
+                        "等待浏览器授权返回… 如已关闭浏览器可点击上方重新发起"
+                    } else {
+                        "首次使用需在浏览器中完成 GitHub 授权"
+                    },
                     style = type.caption,
                     color = colors.ink3,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (awaitingBrowserOAuth) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "取消等待",
+                        style = type.caption.copy(textDecoration = TextDecoration.Underline),
+                        color = colors.accent,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onCancelWaiting() }
+                            .padding(vertical = 4.dp),
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
