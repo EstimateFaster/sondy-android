@@ -97,7 +97,7 @@ class SondyEmulatorScreenshotTest {
             ),
             plans = listOf(
                 PlanOfferDto("plus", "renew", 1500, "CNY", EntitlementsDto(true, true, true, true), "v1"),
-                PlanOfferDto("pro", "upgrade", 2500, "CNY", EntitlementsDto(true, true, true, true), "v1"),
+                PlanOfferDto("pro", "purchase", 2500, "CNY", EntitlementsDto(true, true, true, true), "v1"),
             ),
             quota = QuotaDto(
                 plan = "plus",

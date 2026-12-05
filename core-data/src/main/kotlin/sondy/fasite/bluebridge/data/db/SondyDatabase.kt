@@ -9,6 +9,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -68,6 +69,9 @@ interface ChapterDao {
 
     @Query("SELECT * FROM chapters WHERE chapterId = :chapterId LIMIT 1")
     suspend fun getChapter(chapterId: String): ChapterEntity?
+
+    @Query("SELECT c.* FROM chapters c INNER JOIN books b ON c.bookId = b.bookId WHERE b.ownerId = :ownerId ORDER BY c.orderIndex ASC")
+    fun observeAllChaptersForOwner(ownerId: String): Flow<List<ChapterEntity>>
 
     @Query("SELECT c.* FROM chapters c INNER JOIN books b ON c.bookId = b.bookId WHERE b.ownerId = :ownerId")
     suspend fun getAllChaptersForOwner(ownerId: String): List<ChapterEntity>
@@ -181,6 +185,19 @@ abstract class SondyDatabase : RoomDatabase() {
     abstract fun roleBindingDao(): RoleBindingDao
     abstract fun modelProfileDao(): ModelProfileDao
     abstract fun playbackStateDao(): PlaybackStateDao
+
+    /**
+     * Atomically inserts a book and all its chapters in a single SQLite transaction so
+     * Flow observers never observe a newly created book with 0 chapters before chapter insertion finishes.
+     */
+    suspend fun upsertBookWithChapters(book: BookEntity, chapters: List<ChapterEntity>) {
+        withTransaction {
+            bookDao().upsertBook(book)
+            if (chapters.isNotEmpty()) {
+                chapterDao().upsertChapters(chapters)
+            }
+        }
+    }
 
     companion object {
         fun create(context: Context): SondyDatabase =

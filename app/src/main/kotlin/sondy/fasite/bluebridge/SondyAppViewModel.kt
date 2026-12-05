@@ -53,6 +53,11 @@ data class DraftImportState(
     val narratorVoiceName: String = "默认旁白",
 )
 
+data class PendingCoverCropState(
+    val sourceUri: Uri,
+    val targetBookId: String?, // null = draftImport, non-null = existing book
+)
+
 data class CheckoutSessionState(
     val action: SubscriptionActionType,
     val targetPlan: PlanId,
@@ -96,6 +101,7 @@ data class SondyUiState(
     val modelProfiles: List<ModelProfileEntity> = emptyList(),
     val storageStats: StorageStats = StorageStats(0, 0, 0, 0),
     val draftImport: DraftImportState? = null,
+    val pendingCoverCrop: PendingCoverCropState? = null,
     val checkout: CheckoutSessionState? = null,
     val prefs: AppPreferences = AppPreferences(),
     val toastMessage: String? = null,
@@ -254,19 +260,18 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
 
             combine(
                 app.database.bookDao().observeBooks(ownerId),
+                app.database.chapterDao().observeAllChaptersForOwner(ownerId),
                 app.database.taskDao().observeTasks(ownerId),
                 app.database.modelProfileDao().observeProfiles(ownerId),
-            ) { books, tasks, profiles ->
+            ) { books, allChapters, tasks, profiles ->
+                val chaptersByBook = allChapters.groupBy { it.bookId }
                 val tasksByBook = tasks.groupBy { it.bookId }
-                val hydrated = withContext(Dispatchers.IO) {
-                    books.map { book ->
-                        val chapters = app.database.chapterDao().getChaptersSync(book.bookId)
-                        BookWithChapters(
-                            book = book,
-                            chapters = chapters,
-                            latestTask = tasksByBook[book.bookId]?.maxByOrNull { it.updatedAt },
-                        )
-                    }
+                val hydrated = books.map { book ->
+                    BookWithChapters(
+                        book = book,
+                        chapters = chaptersByBook[book.bookId].orEmpty().sortedBy { it.orderIndex },
+                        latestTask = tasksByBook[book.bookId]?.maxByOrNull { it.updatedAt },
+                    )
                 }
                 val playableCount = hydrated.sumOf { b ->
                     b.chapters.count { it.state == "DONE" && app.storage.isPlayableAudioFile(it.audioPath) }
@@ -585,6 +590,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
             val plansRes = app.apiClient.getPlans()
             val quotaRes = app.apiClient.getQuota()
             val annRes = app.apiClient.getAnnouncements()
+            val ordersRes = app.apiClient.listOrders(limit = 25, cursor = null)
 
             val anyAuthExpired = listOf(meRes, subRes, quotaRes).any {
                 it is ApiResult.Failure && (it.code == ApiErrorCode.SESSION_EXPIRED || it.code == ApiErrorCode.AUTH_REQUIRED)
@@ -622,6 +628,8 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                     quota = (quotaRes as? ApiResult.Success)?.data ?: st.quota,
                     quotaStale = quotaRes is ApiResult.Failure,
                     announcements = (annRes as? ApiResult.Success)?.data?.items ?: st.announcements,
+                    orders = (ordersRes as? ApiResult.Success)?.data?.items ?: st.orders,
+                    ordersNextCursor = if (ordersRes is ApiResult.Success) ordersRes.data.nextCursor else st.ordersNextCursor,
                 )
             }
             if (!isOfflineNow) {
@@ -1073,6 +1081,80 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         _uiState.update { it.copy(draftImport = draft.copy(cover = next)) }
     }
 
+    fun startCoverCrop(uri: Uri, targetBookId: String?) {
+        _uiState.update { it.copy(pendingCoverCrop = PendingCoverCropState(sourceUri = uri, targetBookId = targetBookId)) }
+    }
+
+    fun cancelCoverCrop() {
+        _uiState.update { it.copy(pendingCoverCrop = null) }
+    }
+
+    suspend fun decodeCoverCropBitmap(context: Context, uri: Uri): android.graphics.Bitmap =
+        app.storage.decodeCoverSourceBitmap(context, uri, maxDimension = 1600)
+
+    fun applyCroppedCover(
+        sourceBitmap: android.graphics.Bitmap,
+        leftFrac: Float,
+        topFrac: Float,
+        widthFrac: Float,
+        heightFrac: Float,
+        onDone: () -> Unit,
+    ) {
+        val pending = _uiState.value.pendingCoverCrop ?: return
+        val ownerId = _uiState.value.activeOwnerId
+        viewModelScope.launch {
+            val targetId = pending.targetBookId ?: _uiState.value.draftImport?.imported?.bookId
+            if (targetId.isNullOrBlank()) {
+                _uiState.update { it.copy(pendingCoverCrop = null) }
+                onDone()
+                return@launch
+            }
+            runCatching {
+                app.storage.saveCroppedCoverBitmap(
+                    ownerId = ownerId,
+                    bookId = targetId,
+                    source = sourceBitmap,
+                    leftFrac = leftFrac,
+                    topFrac = topFrac,
+                    widthFrac = widthFrac,
+                    heightFrac = heightFrac,
+                )
+            }.onSuccess { file ->
+                if (pending.targetBookId == null) {
+                    _uiState.update { st ->
+                        val draft = st.draftImport
+                        st.copy(
+                            pendingCoverCrop = null,
+                            draftImport = draft?.copy(cover = draft.cover.copy(imagePath = file.absolutePath)),
+                        )
+                    }
+                } else {
+                    val book = _uiState.value.books.firstOrNull { it.book.bookId == pending.targetBookId }?.book
+                    if (book != null) {
+                        withContext(Dispatchers.IO) {
+                            app.database.bookDao().updateCover(
+                                pending.targetBookId,
+                                ownerId,
+                                book.coverPalette,
+                                book.coverLayout,
+                                book.coverSalt,
+                                file.absolutePath,
+                                System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                    _uiState.update { it.copy(pendingCoverCrop = null) }
+                }
+                showToast("封面已更新")
+                onDone()
+            }.onFailure { err ->
+                _uiState.update { it.copy(pendingCoverCrop = null) }
+                showToast(err.message ?: "保存封面失败")
+                onDone()
+            }
+        }
+    }
+
     fun importDraftCoverImage(context: Context, uri: Uri) {
         val ownerId = _uiState.value.activeOwnerId
         val draft = _uiState.value.draftImport ?: return
@@ -1141,8 +1223,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 )
             }
             withContext(Dispatchers.IO) {
-                app.database.bookDao().upsertBook(bookEntity)
-                app.database.chapterDao().upsertChapters(chapters)
+                app.database.upsertBookWithChapters(bookEntity, chapters)
             }
 
             val llm = _uiState.value.modelProfiles.firstOrNull { it.kind == "LLM" && it.selected }

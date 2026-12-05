@@ -1,8 +1,10 @@
 package sondy.fasite.bluebridge.ui
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.view.WindowCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -25,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,6 +69,7 @@ object SondyRoutes {
     const val ABOUT = "about"
     const val TERMS = "terms"
     const val PRIVACY = "privacy"
+    const val COVER_CROP = "cover_crop"
 
     fun book(bookId: String) = "book/$bookId"
     fun generating(bookId: String) = "generating/$bookId"
@@ -119,13 +123,28 @@ fun SondyAppRoot(
         }
     }
 
+    var forceDarkSystemBars by remember { mutableStateOf(false) }
+
     SondyAppTheme(themeMode = uiState.prefs.themeMode) {
+        val isDarkTheme = SondyTheme.colors.isDark
+        val view = LocalView.current
+        // Light (white) status bar icons whenever the top area is dark (Splash, Login hero, CoverCrop, or Dark Theme)
+        val useLightStatusBarIcons = showSplash || !uiState.isSignedIn || forceDarkSystemBars || isDarkTheme
+        val useLightNavBarIcons = showSplash || forceDarkSystemBars || isDarkTheme
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !useLightStatusBarIcons
+            controller.isAppearanceLightNavigationBars = !useLightNavBarIcons
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(SondyTheme.colors.paper),
         ) {
             if (!uiState.isSignedIn) {
+                LaunchedEffect(Unit) { forceDarkSystemBars = false }
                 WelcomeAuthScreen(
                     authBusy = uiState.authBusy,
                     awaitingBrowserOAuth = uiState.awaitingBrowserOAuth,
@@ -142,6 +161,7 @@ fun SondyAppRoot(
                     viewModel = viewModel,
                     app = app,
                     openExternalHttps = openCustomTab,
+                    onForceDarkSystemBarsChanged = { forceDarkSystemBars = it },
                 )
             }
 
@@ -265,6 +285,7 @@ private fun SignedInScaffold(
     viewModel: SondyAppViewModel,
     app: SondyApplication,
     openExternalHttps: (String) -> Unit,
+    onForceDarkSystemBarsChanged: (Boolean) -> Unit,
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -281,6 +302,9 @@ private fun SignedInScaffold(
     }
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: SondyRoutes.HOME
+    LaunchedEffect(currentRoute) {
+        onForceDarkSystemBarsChanged(currentRoute == SondyRoutes.COVER_CROP)
+    }
 
     val currentTab = when (currentRoute) {
         SondyRoutes.HOME -> MainTab.HOME
@@ -311,6 +335,8 @@ private fun SignedInScaffold(
             onBack = {
                 if (currentRoute == SondyRoutes.CHECKOUT) {
                     viewModel.clearCheckout()
+                } else if (currentRoute == SondyRoutes.COVER_CROP) {
+                    viewModel.cancelCoverCrop()
                 }
                 navController.popBackStack()
             },
@@ -464,7 +490,10 @@ private fun SignedInScaffold(
                     onUpdateMode = { viewModel.updateDraftNarrationMode(it) },
                     onSelectVoice = { v -> viewModel.updateDraftNarratorVoice(v.voiceId, v.name) },
                     onRandomizeCover = { viewModel.randomizeDraftCover() },
-                    onImportCover = { uri -> viewModel.importDraftCoverImage(context, uri) },
+                    onImportCover = { uri ->
+                        viewModel.startCoverCrop(uri, targetBookId = null)
+                        navController.navigate(SondyRoutes.COVER_CROP)
+                    },
                     onOpenModels = { navController.navigate(SondyRoutes.MODELS) },
                     onConfirmStart = {
                         viewModel.confirmCreateBook(
@@ -506,7 +535,10 @@ private fun SignedInScaffold(
                     onRetryChapter = { tId, chId -> viewModel.retryChapter(tId, chId) },
                     onOpenRoles = { navController.navigate(SondyRoutes.roles(it)) },
                     onRandomizeCover = { viewModel.randomizeBookCover(it) },
-                    onImportCoverImage = { uri -> viewModel.importBookCoverImage(context, bookId, uri) },
+                    onImportCoverImage = { uri ->
+                        viewModel.startCoverCrop(uri, targetBookId = bookId)
+                        navController.navigate(SondyRoutes.COVER_CROP)
+                    },
                     onRenameBook = { id, title -> viewModel.renameBook(id, title) },
                     onExportAudioToUri = { destUri ->
                         viewModel.exportBookAudioToUri(context, bookId, destUri) { _, msg ->
@@ -758,6 +790,28 @@ private fun SignedInScaffold(
                     uiState = uiState,
                     serverClock = viewModel.serverClock,
                     onBack = { navController.popBackStack() },
+                )
+            }
+
+            composable(SondyRoutes.COVER_CROP) {
+                CoverCropScreen(
+                    sourceUri = uiState.pendingCoverCrop?.sourceUri,
+                    onDecodeBitmap = { uri -> viewModel.decodeCoverCropBitmap(context, uri) },
+                    onCancel = {
+                        viewModel.cancelCoverCrop()
+                        navController.popBackStack()
+                    },
+                    onConfirmCrop = { bitmap, leftFrac, topFrac, widthFrac, heightFrac ->
+                        viewModel.applyCroppedCover(
+                            sourceBitmap = bitmap,
+                            leftFrac = leftFrac,
+                            topFrac = topFrac,
+                            widthFrac = widthFrac,
+                            heightFrac = heightFrac,
+                        ) {
+                            navController.popBackStack()
+                        }
+                    },
                 )
             }
         }

@@ -614,6 +614,14 @@ fun SubscriptionTicketCard(
         )
     }
 
+    val fluidPalette = when {
+        plan == PlanId.PRO && isPaidActive -> SondyFluidPalettes.TicketPro
+        plan == PlanId.PLUS && isPaidActive -> SondyFluidPalettes.TicketPlus
+        plan == PlanId.GO && isPaidActive -> SondyFluidPalettes.TicketGo
+        plan == PlanId.FREE -> SondyFluidPalettes.ticketFree(colors.isDark)
+        else -> SondyFluidPalettes.ticketFree(colors.isDark)
+    }
+
     val cardShape = RoundedCornerShape(SondyDimens.RadiusLg)
 
     Box(
@@ -625,32 +633,18 @@ fun SubscriptionTicketCard(
                 clip = false,
             )
             .clip(cardShape)
-            .background(Brush.linearGradient(colors = listOf(tp.start, tp.mid, tp.end)))
+            .background(tp.start)
             .border(1.dp, tp.border, cardShape),
     ) {
-        // Subtle tactile light sheen & material depth — pure surface finish, zero visual clutter
+        // Organic flowing fluid surface preserving each tier's signature material & color
+        ResonanceFluidBackground(
+            palette = fluidPalette,
+            modifier = Modifier.matchParentSize(),
+        )
+        // Subtle hairline top specular edge catch
         Canvas(modifier = Modifier.matchParentSize()) {
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        tp.glow.copy(alpha = if (isPaidActive) 0.16f else 0.08f),
-                        Color.Transparent,
-                    ),
-                    center = Offset(size.width * 0.86f, size.height * 0.12f),
-                    radius = size.maxDimension * 0.78f,
-                ),
-            )
-            drawRect(
-                brush = Brush.linearGradient(
-                    0.0f to tp.glow.copy(alpha = if (isPaidActive) 0.10f else 0.05f),
-                    0.35f to Color.Transparent,
-                    0.78f to tp.glow.copy(alpha = if (isPaidActive) 0.05f else 0.02f),
-                    1.0f to Color.Transparent,
-                ),
-            )
-            // Hairline top edge specular catch
             drawLine(
-                color = tp.glow.copy(alpha = if (isPaidActive) 0.28f else 0.12f),
+                color = tp.glow.copy(alpha = if (isPaidActive) 0.30f else 0.14f),
                 start = Offset(24.dp.toPx(), 1f),
                 end = Offset(size.width - 24.dp.toPx(), 1f),
                 strokeWidth = 1f,
@@ -905,21 +899,27 @@ fun SondyFloatingDock(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Column(
+                                    modifier = Modifier.padding(top = 1.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically),
                                 ) {
                                     SondyIcon(
                                         name = tab.icon,
-                                        size = 21.dp,
+                                        size = 20.dp,
                                         tint = tintColor,
                                         modifier = Modifier.scale(iconScale),
                                     )
                                     Text(
                                         text = tab.label,
-                                        fontFamily = type.sansFamily,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = tintColor,
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontFamily = type.sansFamily,
+                                            fontSize = 11.sp,
+                                            lineHeight = 13.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = tintColor,
+                                            platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                                        ),
+                                        maxLines = 1,
                                     )
                                 }
                             }
@@ -1109,6 +1109,110 @@ fun SondyMiniPlayer(
 }
 
 enum class ButtonStyle { PRIMARY, ACCENT, GHOST, SOFT, DANGER }
+
+data class SegmentedTabItem(
+    val label: String,
+    val icon: SondyIconName? = null,
+)
+
+/**
+ * Reusable spring-animated sliding pill segmented control (mirrors the floating dock capsule feel).
+ * Used for Subscription Plan switching and Settings Appearance switching.
+ */
+@Composable
+fun SondySlidingSegmentedControl(
+    items: List<SegmentedTabItem>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 46.dp,
+    activePillColor: Color = SondyTheme.colors.surface2,
+    activeContentColor: Color = SondyTheme.colors.ink,
+    inactiveContentColor: Color = SondyTheme.colors.ink3,
+) {
+    if (items.isEmpty()) return
+    val colors = SondyTheme.colors
+    val type = SondyTheme.typography
+    val haptic = LocalHapticFeedback.current
+    val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
+
+    Surface(
+        shape = CircleShape,
+        color = colors.paper2,
+        border = BorderStroke(1.dp, colors.line),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(3.dp),
+        ) {
+            val slotWidth = maxWidth / items.size
+            val pillOffset by animateDpAsState(
+                targetValue = slotWidth * safeIndex,
+                animationSpec = spring(dampingRatio = 0.74f, stiffness = 430f),
+                label = "segPillOffset",
+            )
+
+            // Smooth spring-animated sliding pill
+            Surface(
+                shape = CircleShape,
+                color = activePillColor,
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .offset(x = pillOffset)
+                    .width(slotWidth)
+                    .fillMaxHeight(),
+            ) {}
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEachIndexed { idx, item ->
+                    val active = idx == safeIndex
+                    val contentColor by animateColorAsState(
+                        targetValue = if (active) activeContentColor else inactiveContentColor,
+                        animationSpec = tween(160),
+                        label = "segColor_$idx",
+                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Tab,
+                            ) {
+                                if (!active) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(idx)
+                                }
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    ) {
+                        if (item.icon != null) {
+                            SondyIcon(item.icon, size = 15.dp, tint = contentColor)
+                        }
+                        Text(
+                            text = item.label,
+                            fontFamily = type.sansFamily,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = contentColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun SondyButton(

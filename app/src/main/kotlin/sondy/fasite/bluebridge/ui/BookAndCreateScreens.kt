@@ -2,6 +2,7 @@ package sondy.fasite.bluebridge.ui
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -63,7 +64,7 @@ fun BookDetailScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) onImportCoverImage(uri)
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
@@ -306,7 +307,7 @@ fun BookDetailScreen(
                             style = ButtonStyle.SOFT,
                             onClick = {
                                 showCoverSheet = false
-                                imagePicker.launch(arrayOf("image/*"))
+                                imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -678,7 +679,7 @@ fun CreateConfirmScreen(
     var showCoverSheet by remember { mutableStateOf(false) }
     var showVoiceSheet by remember { mutableStateOf(false) }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) onImportCover(uri)
     }
 
@@ -1007,7 +1008,7 @@ fun CreateConfirmScreen(
                         SondyButton(text = "随机生成", icon = SondyIconName.Refresh, style = ButtonStyle.GHOST, onClick = onRandomizeCover, modifier = Modifier.weight(1f))
                         SondyButton(text = "从本地导入", icon = SondyIconName.ImageIcon, style = ButtonStyle.SOFT, onClick = {
                             showCoverSheet = false
-                            imagePicker.launch(arrayOf("image/*"))
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }, modifier = Modifier.weight(1f))
                     }
                 }

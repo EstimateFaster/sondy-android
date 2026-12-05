@@ -3,6 +3,7 @@ package sondy.fasite.bluebridge.data.storage
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -154,7 +155,128 @@ class LocalStorageManager(private val rootDir: File) {
     }
 
     /**
-     * Safely decodes a local image URI into a bounded JPEG cover (max 900px, max 10MB source).
+     * Decodes a user-selected image URI cleanly in a single pass using Android ImageDecoder (API 28+,
+     * supports JPEG/PNG/WebP/HEIC + auto EXIF orientation) with single-read ByteArray BitmapFactory fallback.
+     */
+    suspend fun decodeCoverSourceBitmap(
+        context: Context,
+        uri: Uri,
+        maxDimension: Int = 1600,
+    ): Bitmap = withContext(Dispatchers.IO) {
+        val cr = context.contentResolver
+        // Primary: ImageDecoder (handles HEIC, EXIF orientation, Photo Picker URIs cleanly)
+        val imageDecoderResult = runCatching {
+            val source = ImageDecoder.createSource(cr, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+                val w = info.size.width
+                val h = info.size.height
+                val largest = maxOf(w, h)
+                if (largest > maxDimension) {
+                    val ratio = maxDimension.toFloat() / largest.toFloat()
+                    decoder.setTargetSize(
+                        maxOf(1, (w * ratio).toInt()),
+                        maxOf(1, (h * ratio).toInt()),
+                    )
+                }
+            }
+        }.getOrNull()
+        if (imageDecoderResult != null) return@withContext imageDecoderResult
+
+        // Fallback: single-read ByteArray (never opens the URI stream twice)
+        val bytes = cr.openInputStream(uri)?.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = stream.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > 32L * 1024L * 1024L) throw IOException("图片文件过大，请选择 32MB 以内的图片")
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw IOException("无法读取所选图片，请重新选择")
+
+        if (bytes.isEmpty()) throw IOException("图片文件为空")
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        val rawW = boundsOpts.outWidth
+        val rawH = boundsOpts.outHeight
+        if (rawW <= 0 || rawH <= 0) throw IOException("不支持的图片格式")
+
+        var sampleSize = 1
+        while ((rawW / sampleSize) > maxDimension * 2 || (rawH / sampleSize) > maxDimension * 2) {
+            sampleSize *= 2
+        }
+        val decoded = BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sampleSize },
+        ) ?: throw IOException("图片解码失败")
+
+        val largest = maxOf(decoded.width, decoded.height)
+        if (largest > maxDimension) {
+            val scale = maxDimension.toFloat() / largest.toFloat()
+            Bitmap.createScaledBitmap(
+                decoded,
+                maxOf(1, (decoded.width * scale).toInt()),
+                maxOf(1, (decoded.height * scale).toInt()),
+                true,
+            ).also { if (it !== decoded) decoded.recycle() }
+        } else {
+            decoded
+        }
+    }
+
+    /**
+     * Crops a decoded source bitmap by normalized fractional bounds [0..1] and saves as bounded JPEG.
+     */
+    suspend fun saveCroppedCoverBitmap(
+        ownerId: String,
+        bookId: String,
+        source: Bitmap,
+        leftFrac: Float,
+        topFrac: Float,
+        widthFrac: Float,
+        heightFrac: Float,
+        maxDimension: Int = 900,
+    ): File = withContext(Dispatchers.IO) {
+        val srcW = source.width.coerceAtLeast(1)
+        val srcH = source.height.coerceAtLeast(1)
+        val x = (leftFrac.coerceIn(0f, 0.99f) * srcW).toInt().coerceIn(0, srcW - 1)
+        val y = (topFrac.coerceIn(0f, 0.99f) * srcH).toInt().coerceIn(0, srcH - 1)
+        val w = (widthFrac.coerceIn(0.01f, 1f) * srcW).toInt().coerceIn(1, srcW - x)
+        val h = (heightFrac.coerceIn(0.01f, 1f) * srcH).toInt().coerceIn(1, srcH - y)
+
+        val cropped = Bitmap.createBitmap(source, x, y, w, h)
+        val scale = minOf(1f, maxDimension.toFloat() / maxOf(cropped.width, cropped.height).toFloat())
+        val finalBitmap = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                cropped,
+                maxOf(1, (cropped.width * scale).toInt()),
+                maxOf(1, (cropped.height * scale).toInt()),
+                true,
+            ).also { if (it !== cropped) cropped.recycle() }
+        } else {
+            cropped
+        }
+
+        val target = File(coversDir(ownerId), "${sanitizeId(bookId)}_${UUID.randomUUID().toString().take(8)}.jpg")
+        try {
+            atomicWrite(target) { out ->
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            }
+        } finally {
+            if (finalBitmap !== source) finalBitmap.recycle()
+        }
+    }
+
+    /**
+     * Safely decodes a local image URI into a bounded JPEG cover (max 900px).
      * Never uploads covers to Cloud.
      */
     suspend fun importCoverImage(
@@ -164,46 +286,14 @@ class LocalStorageManager(private val rootDir: File) {
         uri: Uri,
         maxDimension: Int = 900,
     ): File = withContext(Dispatchers.IO) {
-        val cr = context.contentResolver
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        cr.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        } ?: throw IOException("无法打开所选图片")
-
-        val rawW = boundsOpts.outWidth
-        val rawH = boundsOpts.outHeight
-        if (rawW <= 0 || rawH <= 0) throw IOException("无法识别图片格式")
-        if (rawW.toLong() * rawH.toLong() > 64_000_000L) {
-            throw IOException("图片像素过大，请选择尺寸更小的图片")
-        }
-
-        var sampleSize = 1
-        while ((rawW / sampleSize) > maxDimension * 2 || (rawH / sampleSize) > maxDimension * 2) {
-            sampleSize *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val decoded = cr.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: throw IOException("图片解码失败")
-
-        val scale = minOf(1f, maxDimension.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
-        val finalBitmap = if (scale < 1f) {
-            val w = maxOf(1, (decoded.width * scale).toInt())
-            val h = maxOf(1, (decoded.height * scale).toInt())
-            Bitmap.createScaledBitmap(decoded, w, h, true).also {
-                if (it !== decoded) decoded.recycle()
-            }
-        } else {
-            decoded
-        }
-
+        val decoded = decodeCoverSourceBitmap(context, uri, maxDimension)
         val target = File(coversDir(ownerId), "${sanitizeId(bookId)}_${UUID.randomUUID().toString().take(8)}.jpg")
         try {
             atomicWrite(target) { out ->
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 84, out)
+                decoded.compress(Bitmap.CompressFormat.JPEG, 86, out)
             }
         } finally {
-            finalBitmap.recycle()
+            decoded.recycle()
         }
     }
 

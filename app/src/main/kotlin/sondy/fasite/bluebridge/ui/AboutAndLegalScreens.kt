@@ -1,7 +1,6 @@
 package sondy.fasite.bluebridge.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -15,10 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -83,8 +79,8 @@ object SondyLegalDocuments {
                 number = "第四条",
                 title = "订阅服务、支付方式与使用额度",
                 paragraphs = listOf(
-                    "本服务提供 Free（免费）、Go、Plus 与 Pro 等不同档位的订阅方案。您可根据当前开放的支付渠道（包括兑换码及陆续支持的微信支付、支付宝等方式）完成开通、续费或升级，具体价格与周期均以支付确认页展示为准。",
-                    "订阅规则说明：单次开通或续费均按单月周期计算，无自动续费扣款；有效期内由低档位升级至高档位时，系统将按当前周期剩余天数折算差价，升级后立即提升额度与可用权益，但不会延长当前到期日。",
+                    "本服务提供 Free（免费）、Go、Plus 与 Pro 等不同档位的订阅方案。您可根据当前开放的支付渠道（包括兑换码及陆续支持的微信支付、支付宝、云闪付等方式）完成开通、续费或更换方案，具体价格与周期均以支付确认页展示为准。",
+                    "订阅规则说明：单次开通或续费均按单月周期计算，无自动续费扣款；如需更换为其他付费档位，需按目标方案原价购买新订阅，支付成功后立即替代当前订阅并开启全新单月周期。",
                     "使用额度说明：各档位对应的五小时、每周及每月使用额度，是衡量内置生成能力可用容量的配额指标，并非预付现金、虚拟代币或可提现/可转让余额。订阅到期后，您已保存在本机的音频仍可永久免费收听与导出。",
                     "订阅支付或兑换码使用完成并开通权益后，如无特别约定不支持撤销或退换；如因网络波动导致订单状态暂未更新，请在「订单记录」中刷新查看，切勿重复支付。",
                 ),
@@ -136,7 +132,7 @@ object SondyLegalDocuments {
                 title = "我们收集哪些信息",
                 paragraphs = listOf(
                     "1. 账户基本信息：当您通过 GitHub 登录时，我们仅获取您的公开账户标识、用户名及头像，用于建立您的 Sondy 账户并在客户端展示。",
-                    "2. 订阅与订单信息：当您发起订阅、续费、升级或使用兑换码时，我们会记录订单编号、订阅档位、支付状态、服务周期与使用额度，用于为您开通并维护对应权益。",
+                    "2. 订阅与订单信息：当您发起订阅、续费、更换方案或使用兑换码时，我们会记录订单编号、订阅档位、支付状态、服务周期与使用额度，用于为您开通并维护对应权益。",
                     "3. 基础运行日志：为保障服务稳定与防止异常访问，系统仅保留脱敏后的基础请求日志与客户端版本号，绝不记录您的登录凭据、完整兑换码或作品文本。",
                 ),
             ),
@@ -216,7 +212,6 @@ fun AboutScreen(
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     val heroStart = Color(0xFF191510)
-    val heroEnd = Color(0xFF2B231B)
     val connectionLabel = if (uiState.isOffline) "当前离线" else "连接正常"
 
     Column(
@@ -236,7 +231,7 @@ fun AboutScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            // Editorial Brand Showcase Card
+            // Editorial Brand Showcase Card with organic flowing fluid ripple background
             item {
                 SondyRevealBlock(delayMillis = 20) {
                     val shape = RoundedCornerShape(26.dp)
@@ -245,20 +240,13 @@ fun AboutScreen(
                             .fillMaxWidth()
                             .shadow(elevation = 10.dp, shape = shape, clip = false)
                             .clip(shape)
-                            .background(Brush.linearGradient(listOf(heroStart, heroEnd)))
+                            .background(heroStart)
                             .border(1.dp, Color(0x2EF4F0E7), shape),
                     ) {
-                        Canvas(modifier = Modifier.matchParentSize()) {
-                            val center = Offset(size.width * 0.88f, size.height * 0.24f)
-                            listOf(64.dp.toPx(), 112.dp.toPx(), 162.dp.toPx()).forEachIndexed { i, r ->
-                                drawCircle(
-                                    color = Color(0xFFD98B6A).copy(alpha = 0.14f - i * 0.035f),
-                                    radius = r,
-                                    center = center,
-                                    style = Stroke(width = 1.dp.toPx()),
-                                )
-                            }
-                        }
+                        ResonanceFluidBackground(
+                            palette = SondyFluidPalettes.AboutInk,
+                            modifier = Modifier.matchParentSize(),
+                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

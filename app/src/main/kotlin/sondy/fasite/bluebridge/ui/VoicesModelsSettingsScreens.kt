@@ -746,39 +746,27 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = SondyDimens.PagePad, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            // Theme Segmented Control
+            // Theme Segmented Control (spring-animated sliding capsule)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("外观", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.paper2,
-                        border = BorderStroke(1.dp, colors.line),
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                    ) {
-                        Row(modifier = Modifier.fillMaxSize().padding(3.dp)) {
-                            listOf(
-                                Triple(ThemeMode.SYSTEM, "跟随系统", SondyIconName.System),
-                                Triple(ThemeMode.LIGHT, "浅色", SondyIconName.Sun),
-                                Triple(ThemeMode.DARK, "深色", SondyIconName.Moon),
-                            ).forEach { (mode, lbl, ic) ->
-                                val active = uiState.prefs.themeMode == mode
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .clip(CircleShape)
-                                        .background(if (active) colors.surface2 else Color.Transparent)
-                                        .clickable { onSetTheme(mode) },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                                ) {
-                                    SondyIcon(ic, size = 15.dp, tint = if (active) colors.ink else colors.ink3)
-                                    Text(lbl, fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, color = if (active) colors.ink else colors.ink3)
-                                }
-                            }
-                        }
+                    val themeItems = remember {
+                        listOf(
+                            ThemeMode.SYSTEM to SegmentedTabItem("跟随系统", SondyIconName.System),
+                            ThemeMode.LIGHT to SegmentedTabItem("浅色", SondyIconName.Sun),
+                            ThemeMode.DARK to SegmentedTabItem("深色", SondyIconName.Moon),
+                        )
                     }
+                    val selectedThemeIdx = themeItems.indexOfFirst { it.first == uiState.prefs.themeMode }.coerceAtLeast(0)
+                    SondySlidingSegmentedControl(
+                        items = themeItems.map { it.second },
+                        selectedIndex = selectedThemeIdx,
+                        onSelect = { idx -> onSetTheme(themeItems[idx].first) },
+                        height = 46.dp,
+                        activePillColor = colors.surface2,
+                        activeContentColor = colors.ink,
+                        inactiveContentColor = colors.ink3,
+                    )
                 }
             }
 
