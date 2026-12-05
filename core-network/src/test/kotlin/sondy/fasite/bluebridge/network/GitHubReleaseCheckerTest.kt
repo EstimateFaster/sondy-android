@@ -143,4 +143,51 @@ class GitHubReleaseCheckerTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun checkForUpdateFallsBackToAtomFeedWhenApiRateLimited() = runBlocking {
+        val server = MockWebServer()
+        // First request (GitHub REST API) returns 403 rate limit exceeded
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"message":"API rate limit exceeded"}"""))
+        // Second request (GitHub Releases Atom XML feed) returns 200 OK
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <feed xmlns="http://www.w3.org/2005/Atom">
+                      <entry>
+                        <id>tag:github.com,2008:Repository/1484442174/v0.3.1</id>
+                        <updated>2026-12-06T00:00:00Z</updated>
+                        <link rel="alternate" type="text/html" href="https://github.com/EstimateFaster/sondy-android/releases/tag/v0.3.1"/>
+                        <title>Sondy Android v0.3.1</title>
+                        <content type="html">&lt;ul&gt;&lt;li&gt;修复检查更新失败&lt;/li&gt;&lt;li&gt;支持书库长按排序&lt;/li&gt;&lt;/ul&gt;</content>
+                      </entry>
+                    </feed>
+                    """.trimIndent(),
+                ),
+        )
+        server.start()
+        try {
+            val checker = GitHubReleaseChecker(
+                releasesApiUrl = server.url("/repos/EstimateFaster/sondy-android/releases?per_page=10").toString(),
+                releasesAtomUrl = server.url("/EstimateFaster/sondy-android/releases.atom").toString(),
+                appVersion = "0.3.0",
+            )
+            val result = checker.checkForUpdate("0.3.0")
+            assertTrue(result is UpdateCheckResult.Success)
+            val info = (result as UpdateCheckResult.Success).info
+            assertNotNull(info)
+            assertTrue(info!!.hasUpdate)
+            assertEquals("0.3.1", info.versionName)
+            assertEquals(
+                "https://github.com/EstimateFaster/sondy-android/releases/download/v0.3.1/sondy-android-v0.3.1-release.apk",
+                info.downloadUrl,
+            )
+            assertEquals(listOf("修复检查更新失败", "支持书库长按排序"), info.releaseNotes)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

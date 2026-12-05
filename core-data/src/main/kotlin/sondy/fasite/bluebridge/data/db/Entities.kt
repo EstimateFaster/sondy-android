@@ -29,6 +29,7 @@ data class BookEntity(
     val lastListenedChapterId: String? = null,
     val lastListenedPositionMs: Long = 0L,
     val lastListenedAt: Long? = null,
+    val sortOrder: Int = 0,
 )
 
 @Entity(

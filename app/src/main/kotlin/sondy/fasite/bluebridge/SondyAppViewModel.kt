@@ -136,6 +136,18 @@ data class SondyUiState(
                 st == TaskState.WAITING_NETWORK.name || st == TaskState.FAILED.name
         }
 
+    /**
+     * Custom-ordered books for the Library screen only.
+     * Newly imported books (sortOrder == 0) appear first by recency, followed by manually arranged books (sortOrder > 0).
+     * HomeScreen continues to use `books` (ordered strictly by `updatedAt DESC`), keeping Home independent.
+     */
+    val libraryBooks: List<BookWithChapters>
+        get() = books.sortedWith(
+            compareBy<BookWithChapters> { if (it.book.sortOrder > 0) 1 else 0 }
+                .thenBy { it.book.sortOrder }
+                .thenByDescending { it.book.updatedAt },
+        )
+
     val exhaustedQuotaWindows: List<QuotaWindowDto>
         get() = quota?.windows?.filter { it.blocked || it.remainingIntPercent <= 0 }.orEmpty()
 
@@ -1292,6 +1304,15 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         val ownerId = _uiState.value.activeOwnerId
         viewModelScope.launch(Dispatchers.IO) {
             app.database.bookDao().updateTitle(bookId, ownerId, clean.take(30), System.currentTimeMillis())
+        }
+    }
+
+    fun reorderLibraryBooks(orderedBookIds: List<String>) {
+        if (orderedBookIds.isEmpty()) return
+        val ownerId = _uiState.value.activeOwnerId
+        if (ownerId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.updateBookSortOrders(ownerId, orderedBookIds)
         }
     }
 

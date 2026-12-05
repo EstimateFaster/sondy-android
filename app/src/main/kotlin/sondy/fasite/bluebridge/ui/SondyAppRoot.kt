@@ -438,6 +438,7 @@ private fun SignedInScaffold(
                         }
                     },
                     onOpenBook = { bookId -> navController.navigate(SondyRoutes.book(bookId)) },
+                    onReorderBooks = { orderedIds -> viewModel.reorderLibraryBooks(orderedIds) },
                 )
             }
 

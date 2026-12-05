@@ -11,6 +11,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,7 +20,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,15 +31,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 import sondy.fasite.bluebridge.BookWithChapters
 import sondy.fasite.bluebridge.BuildConfig
 import sondy.fasite.bluebridge.SondyUiState
@@ -733,27 +743,45 @@ fun LibraryScreen(
     onOpenImport: () -> Unit,
     onLoadDebugSample: () -> Unit,
     onOpenBook: (String) -> Unit,
+    onReorderBooks: (List<String>) -> Unit = {},
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
-    val filtered = remember(uiState.books, filter, query) {
-        uiState.books.filter { item ->
-            val matchesFilter = when (filter) {
-                LibraryFilter.ALL -> true
-                LibraryFilter.GENERATING -> item.latestTask?.taskState in setOf(
-                    TaskState.QUEUED.name, TaskState.RUNNING.name, TaskState.PAUSED.name,
-                    TaskState.WAITING_QUOTA.name, TaskState.WAITING_NETWORK.name, TaskState.FAILED.name,
-                )
-                LibraryFilter.COMPLETED -> item.totalCount > 0 && item.doneCount == item.totalCount
+    val librarySource = uiState.libraryBooks
+    val canReorder = filter == LibraryFilter.ALL && query.isBlank() && librarySource.size > 1
+    var draggingBookId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var orderedBooks by remember { mutableStateOf(librarySource) }
+    LaunchedEffect(librarySource, draggingBookId) {
+        if (draggingBookId == null) {
+            orderedBooks = librarySource
+        }
+    }
+
+    val filtered = remember(librarySource, orderedBooks, filter, query, canReorder) {
+        if (canReorder) {
+            orderedBooks
+        } else {
+            librarySource.filter { item ->
+                val matchesFilter = when (filter) {
+                    LibraryFilter.ALL -> true
+                    LibraryFilter.GENERATING -> item.latestTask?.taskState in setOf(
+                        TaskState.QUEUED.name, TaskState.RUNNING.name, TaskState.PAUSED.name,
+                        TaskState.WAITING_QUOTA.name, TaskState.WAITING_NETWORK.name, TaskState.FAILED.name,
+                    )
+                    LibraryFilter.COMPLETED -> item.totalCount > 0 && item.doneCount == item.totalCount
+                }
+                val q = query.trim()
+                val matchesQuery = q.isEmpty() || item.book.title.contains(q, ignoreCase = true) ||
+                    item.book.author.contains(q, ignoreCase = true)
+                matchesFilter && matchesQuery
             }
-            val q = query.trim()
-            val matchesQuery = q.isEmpty() || item.book.title.contains(q, ignoreCase = true) ||
-                item.book.author.contains(q, ignoreCase = true)
-            matchesFilter && matchesQuery
         }
     }
 
@@ -784,7 +812,7 @@ fun LibraryScreen(
                     color = colors.ink,
                 )
                 Text(
-                    text = "${uiState.books.size} 部",
+                    text = if (canReorder) "${uiState.books.size} 部 · 长按排序" else "${uiState.books.size} 部",
                     style = type.caption,
                     color = colors.ink3,
                     modifier = Modifier.padding(bottom = 5.dp),
@@ -817,7 +845,7 @@ fun LibraryScreen(
         }
 
         if (uiState.books.isEmpty()) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 SondyEmptyState(
                     title = "还没有作品",
                     body = "导入一本 TXT，生成第一部有声书。",
@@ -892,7 +920,7 @@ fun LibraryScreen(
         Spacer(Modifier.height(16.dp))
 
         if (filtered.isEmpty()) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 SondyEmptyState(
                     title = "没有符合条件的作品",
                     body = "换一个筛选条件或清空搜索词试试。",
@@ -922,17 +950,107 @@ fun LibraryScreen(
             label = "libraryViewMode",
         ) { mode ->
             if (mode == LibraryViewMode.GRID) {
+                val gridState = rememberLazyGridState()
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(2),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(canReorder) {
+                            if (!canReorder) return@pointerInput
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startPos ->
+                                    val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        startPos.x >= info.offset.x &&
+                                            startPos.x <= info.offset.x + info.size.width &&
+                                            startPos.y >= info.offset.y &&
+                                            startPos.y <= info.offset.y + info.size.height
+                                    }
+                                    val hitId = hit?.key as? String
+                                    if (hitId != null) {
+                                        draggingBookId = hitId
+                                        dragOffset = Offset.Zero
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    val activeKey = draggingBookId ?: return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    dragOffset += dragAmount
+                                    val activeInfo = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
+                                        ?: return@detectDragGesturesAfterLongPress
+                                    val centerX = activeInfo.offset.x + activeInfo.size.width / 2f + dragOffset.x
+                                    val centerY = activeInfo.offset.y + activeInfo.size.height / 2f + dragOffset.y
+
+                                    val targetInfo = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        info.key != activeKey &&
+                                            centerX >= info.offset.x &&
+                                            centerX <= info.offset.x + info.size.width &&
+                                            centerY >= info.offset.y &&
+                                            centerY <= info.offset.y + info.size.height
+                                    }
+                                    if (targetInfo != null) {
+                                        val fromIdx = orderedBooks.indexOfFirst { it.book.bookId == activeKey }
+                                        val toIdx = orderedBooks.indexOfFirst { it.book.bookId == targetInfo.key }
+                                        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                                            val updated = orderedBooks.toMutableList()
+                                            val moved = updated.removeAt(fromIdx)
+                                            updated.add(toIdx, moved)
+                                            orderedBooks = updated
+                                            dragOffset += Offset(
+                                                x = (activeInfo.offset.x - targetInfo.offset.x).toFloat(),
+                                                y = (activeInfo.offset.y - targetInfo.offset.y).toFloat(),
+                                            )
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                    val viewportH = gridState.layoutInfo.viewportSize.height.toFloat()
+                                    if (centerY < 96f) {
+                                        scope.launch { gridState.scrollBy(-18f) }
+                                    } else if (centerY > viewportH - 150f) {
+                                        scope.launch { gridState.scrollBy(18f) }
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (draggingBookId != null) {
+                                        val finalIds = orderedBooks.map { it.book.bookId }
+                                        draggingBookId = null
+                                        dragOffset = Offset.Zero
+                                        onReorderBooks(finalIds)
+                                    }
+                                },
+                                onDragCancel = {
+                                    if (draggingBookId != null) {
+                                        val finalIds = orderedBooks.map { it.book.bookId }
+                                        draggingBookId = null
+                                        dragOffset = Offset.Zero
+                                        onReorderBooks(finalIds)
+                                    }
+                                },
+                            )
+                        },
                     contentPadding = PaddingValues(bottom = bottomPad),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalArrangement = Arrangement.spacedBy(22.dp),
                 ) {
                     items(filtered, key = { it.book.bookId }) { item ->
+                        val isDragging = draggingBookId == item.book.bookId
+                        val itemMod = if (isDragging) {
+                            Modifier
+                                .zIndex(2f)
+                                .graphicsLayer {
+                                    translationX = dragOffset.x
+                                    translationY = dragOffset.y
+                                    scaleX = 1.04f
+                                    scaleY = 1.04f
+                                    alpha = 0.94f
+                                }
+                        } else {
+                            Modifier.animateItem()
+                        }
                         Column(
-                            modifier = Modifier.sondyBouncyClick(pressedScale = 0.96f) {
-                                onOpenBook(item.book.bookId)
+                            modifier = itemMod.sondyBouncyClick(pressedScale = 0.96f) {
+                                if (draggingBookId == null) onOpenBook(item.book.bookId)
                             },
                         ) {
                             SondyBookCover(
@@ -960,17 +1078,101 @@ fun LibraryScreen(
                     }
                 }
             } else {
+                val listState = rememberLazyListState()
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(canReorder) {
+                            if (!canReorder) return@pointerInput
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startPos ->
+                                    val hit = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        startPos.y >= info.offset && startPos.y <= info.offset + info.size
+                                    }
+                                    val hitId = hit?.key as? String
+                                    if (hitId != null) {
+                                        draggingBookId = hitId
+                                        dragOffset = Offset.Zero
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    val activeKey = draggingBookId ?: return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    dragOffset += Offset(0f, dragAmount.y)
+                                    val activeInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
+                                        ?: return@detectDragGesturesAfterLongPress
+                                    val centerY = activeInfo.offset + activeInfo.size / 2f + dragOffset.y
+
+                                    val targetInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        info.key != activeKey &&
+                                            centerY >= info.offset &&
+                                            centerY <= info.offset + info.size
+                                    }
+                                    if (targetInfo != null) {
+                                        val fromIdx = orderedBooks.indexOfFirst { it.book.bookId == activeKey }
+                                        val toIdx = orderedBooks.indexOfFirst { it.book.bookId == targetInfo.key }
+                                        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                                            val updated = orderedBooks.toMutableList()
+                                            val moved = updated.removeAt(fromIdx)
+                                            updated.add(toIdx, moved)
+                                            orderedBooks = updated
+                                            dragOffset += Offset(0f, (activeInfo.offset - targetInfo.offset).toFloat())
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                    val viewportH = listState.layoutInfo.viewportSize.height.toFloat()
+                                    if (centerY < 88f) {
+                                        scope.launch { listState.scrollBy(-18f) }
+                                    } else if (centerY > viewportH - 140f) {
+                                        scope.launch { listState.scrollBy(18f) }
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (draggingBookId != null) {
+                                        val finalIds = orderedBooks.map { it.book.bookId }
+                                        draggingBookId = null
+                                        dragOffset = Offset.Zero
+                                        onReorderBooks(finalIds)
+                                    }
+                                },
+                                onDragCancel = {
+                                    if (draggingBookId != null) {
+                                        val finalIds = orderedBooks.map { it.book.bookId }
+                                        draggingBookId = null
+                                        dragOffset = Offset.Zero
+                                        onReorderBooks(finalIds)
+                                    }
+                                },
+                            )
+                        },
                     contentPadding = PaddingValues(bottom = bottomPad),
                 ) {
                     items(filtered, key = { it.book.bookId }) { item ->
-                        Column {
+                        val isDragging = draggingBookId == item.book.bookId
+                        val itemMod = if (isDragging) {
+                            Modifier
+                                .zIndex(2f)
+                                .graphicsLayer {
+                                    translationY = dragOffset.y
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                    alpha = 0.96f
+                                }
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.surface2)
+                        } else {
+                            Modifier.animateItem()
+                        }
+                        Column(modifier = itemMod) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .sondyBouncyClick(pressedScale = 0.985f) { onOpenBook(item.book.bookId) }
-                                    .padding(vertical = 14.dp),
+                                    .sondyBouncyClick(pressedScale = 0.985f) {
+                                        if (draggingBookId == null) onOpenBook(item.book.bookId)
+                                    }
+                                    .padding(vertical = 14.dp, horizontal = if (isDragging) 8.dp else 0.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
@@ -998,7 +1200,9 @@ fun LibraryScreen(
                                 }
                                 SondyIcon(SondyIconName.Chevron, size = 18.dp, tint = colors.ink4)
                             }
-                            HorizontalDivider(color = colors.line)
+                            if (!isDragging) {
+                                HorizontalDivider(color = colors.line)
+                            }
                         }
                     }
                 }

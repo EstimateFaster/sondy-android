@@ -4,7 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,22 +20,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import sondy.fasite.bluebridge.R
 import sondy.fasite.bluebridge.SondyUiState
 import sondy.fasite.bluebridge.designsystem.*
 import sondy.fasite.bluebridge.network.MoneyFormatter
@@ -264,8 +259,10 @@ fun SubscriptionCenterScreen(
     }
 
     val renewOffer = uiState.plans.firstOrNull { it.parsedAction == SubscriptionActionType.RENEW && it.parsedPlan == plan }
+    // Strictly higher tiers only (no downgrades):
+    // Free/Revoked -> Go/Plus/Pro (3 tabs); Go -> Plus/Pro (2 tabs); Plus -> Pro (1 card, no switcher); Pro -> hidden
     val otherPlanOffers = uiState.plans.filter {
-        it.parsedAction == SubscriptionActionType.PURCHASE
+        it.parsedAction == SubscriptionActionType.PURCHASE && (!isActivePaid || it.parsedPlan.rank > plan.rank)
     }.sortedBy { it.parsedPlan.rank }
 
     // Default to recommended middle/second tier when multiple options exist
@@ -566,130 +563,66 @@ private fun PaymentBrandIcon(
         PaymentMethodOption.WECHAT -> {
             Box(
                 modifier = modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFF07C160)),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.size(22.dp)) {
-                    val w = size.width
-                    val h = size.height
-                    // Back (larger) chat bubble
-                    drawOval(
-                        color = Color.White,
-                        topLeft = Offset(w * 0.06f, h * 0.12f),
-                        size = Size(w * 0.64f, h * 0.52f),
-                    )
-                    // Front (smaller) chat bubble with subtle outline separation
-                    drawOval(
-                        color = Color(0xFF07C160),
-                        topLeft = Offset(w * 0.34f, h * 0.36f),
-                        size = Size(w * 0.62f, h * 0.50f),
-                    )
-                    drawOval(
-                        color = Color.White,
-                        topLeft = Offset(w * 0.38f, h * 0.40f),
-                        size = Size(w * 0.54f, h * 0.43f),
-                    )
-                    // Back bubble eyes
-                    drawCircle(color = Color(0xFF07C160), radius = w * 0.048f, center = Offset(w * 0.28f, h * 0.33f))
-                    drawCircle(color = Color(0xFF07C160), radius = w * 0.048f, center = Offset(w * 0.48f, h * 0.33f))
-                    // Front bubble eyes
-                    drawCircle(color = Color(0xFF07C160), radius = w * 0.04f, center = Offset(w * 0.56f, h * 0.58f))
-                    drawCircle(color = Color(0xFF07C160), radius = w * 0.04f, center = Offset(w * 0.74f, h * 0.58f))
-                }
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_pay_wechat),
+                    contentDescription = method.label,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
 
         PaymentMethodOption.ALIPAY -> {
             Box(
                 modifier = modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1677FF)),
+                    .background(if (colors.isDark) Color(0xFF1F242C) else Color(0xFFF0F6FF)),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.size(21.dp)) {
-                    val w = size.width
-                    val h = size.height
-                    val sw = w * 0.115f
-                    val st = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    // Top horizontal stroke + center vertical stem
-                    drawLine(Color.White, Offset(w * 0.22f, h * 0.25f), Offset(w * 0.78f, h * 0.25f), strokeWidth = sw, cap = StrokeCap.Round)
-                    drawLine(Color.White, Offset(w * 0.50f, h * 0.12f), Offset(w * 0.50f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
-                    // Secondary horizontal bar
-                    drawLine(Color.White, Offset(w * 0.26f, h * 0.44f), Offset(w * 0.74f, h * 0.44f), strokeWidth = sw, cap = StrokeCap.Round)
-                    // Signature sweeping curve of Alipay emblem
-                    val sweep = Path().apply {
-                        moveTo(w * 0.68f, h * 0.45f)
-                        cubicTo(w * 0.58f, h * 0.72f, w * 0.30f, h * 0.86f, w * 0.18f, h * 0.72f)
-                        cubicTo(w * 0.12f, h * 0.62f, w * 0.24f, h * 0.52f, w * 0.46f, h * 0.62f)
-                        lineTo(w * 0.86f, h * 0.78f)
-                    }
-                    drawPath(sweep, color = Color.White, style = st)
-                }
+                Image(
+                    painter = painterResource(id = R.drawable.ic_pay_alipay),
+                    contentDescription = method.label,
+                    modifier = Modifier.size(25.dp),
+                )
             }
         }
 
         PaymentMethodOption.UNIONPAY -> {
             Box(
                 modifier = modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (colors.isDark) Color(0xFF2B2722) else Color.White)
+                    .background(if (colors.isDark) Color(0xFF282520) else Color.White)
                     .border(1.dp, colors.line, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.size(width = 24.dp, height = 16.dp)) {
-                    val w = size.width
-                    val h = size.height
-                    val slant = w * 0.14f
-                    val segW = w * 0.34f
-                    // Red card band
-                    val p1 = Path().apply {
-                        moveTo(slant, 0f)
-                        lineTo(slant + segW, 0f)
-                        lineTo(segW, h)
-                        lineTo(0f, h)
-                        close()
-                    }
-                    drawPath(p1, Color(0xFFE60012))
-                    // Navy card band
-                    val x2 = w * 0.28f
-                    val p2 = Path().apply {
-                        moveTo(x2 + slant, 0f)
-                        lineTo(x2 + slant + segW, 0f)
-                        lineTo(x2 + segW, h)
-                        lineTo(x2, h)
-                        close()
-                    }
-                    drawPath(p2, Color(0xFF00447C))
-                    // Teal card band
-                    val x3 = w * 0.56f
-                    val p3 = Path().apply {
-                        moveTo(x3 + slant, 0f)
-                        lineTo(w, 0f)
-                        lineTo(w - slant, h)
-                        lineTo(x3, h)
-                        close()
-                    }
-                    drawPath(p3, Color(0xFF007B84))
-                }
+                Image(
+                    painter = painterResource(id = R.drawable.ic_pay_unionpay),
+                    contentDescription = method.label,
+                    modifier = Modifier.size(width = 28.dp, height = 18.dp),
+                )
             }
         }
 
         PaymentMethodOption.REDEMPTION -> {
             Box(
                 modifier = modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(colors.accentSoft),
                 contentAlignment = Alignment.Center,
             ) {
-                SondyIcon(
-                    SondyIconName.Gift,
-                    size = 18.dp,
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_pay_voucher),
+                    contentDescription = method.label,
                     tint = colors.accent,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -776,14 +709,14 @@ fun CheckoutScreen(
         }
 
         if (session == null) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 SondyButton(text = "返回", style = ButtonStyle.GHOST, onClick = onBack)
             }
             return
         }
 
         if (session.loadingQuote) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp)
                     Text("正在确认价格…", style = type.caption, color = colors.ink3)
@@ -1304,10 +1237,8 @@ fun UsageQuotaScreen(
                                     .background(barColor),
                             )
                         }
-                        val recoveryIso = win.eligibleAt ?: win.nextRecoveryAt ?: win.windowEnd.takeIf { it.isNotBlank() }
-                        val footerText = if (win.parsedKind == QuotaWindowKind.ROLLING_5H && win.eligibleAt != null) {
-                            "预计 ${serverClock.formatResetLabel(win.eligibleAt)} 可继续 · 下次部分恢复 ${serverClock.formatResetLabel(win.nextRecoveryAt)}"
-                        } else if (recoveryIso != null) {
+                        val recoveryIso = win.windowEnd.takeIf { it.isNotBlank() } ?: win.eligibleAt ?: win.nextRecoveryAt
+                        val footerText = if (recoveryIso != null) {
                             "${serverClock.formatResetLabel(recoveryIso)} 重置"
                         } else {
                             "恢复时间未知"
@@ -1339,7 +1270,8 @@ fun RedeemEntryScreen(
     val isActivePaid = currentPlan != PlanId.FREE && currentSub?.parsedStatus == SubscriptionStatus.ACTIVE
     val pendingOrders = uiState.orders.filter { it.parsedStatus == AppOrderStatus.PENDING_PAYMENT }
     val offers = uiState.plans.filter {
-        it.parsedAction == SubscriptionActionType.RENEW || it.parsedAction == SubscriptionActionType.PURCHASE
+        it.parsedAction == SubscriptionActionType.RENEW ||
+            (it.parsedAction == SubscriptionActionType.PURCHASE && (!isActivePaid || it.parsedPlan.rank > currentPlan.rank))
     }.sortedWith(
         compareBy<PlanOfferDto> {
             when (it.parsedAction) {
@@ -1512,7 +1444,7 @@ fun OrdersHistoryScreen(
             },
         )
         if (uiState.orders.isEmpty()) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 SondyEmptyState(title = "暂无订单", body = "订阅购买、续费或更换方案记录会显示在这里。")
             }
             return

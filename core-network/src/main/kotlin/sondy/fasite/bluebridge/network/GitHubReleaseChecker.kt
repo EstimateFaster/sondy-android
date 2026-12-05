@@ -51,13 +51,19 @@ sealed interface UpdateCheckResult {
 }
 
 /**
- * Checks for Android app updates directly from GitHub Releases API.
- * Uses `/releases?per_page=10` (instead of `/releases/latest`) so prerelease preview builds
- * published with `prerelease: true` are also discovered cleanly and compared via SemVer.
+ * Checks for Android app updates directly from GitHub Releases.
+ *
+ * Reliability strategy:
+ * 1. Primary: GitHub Releases JSON API (`/releases?per_page=10`) with ETag caching (`If-None-Match`)
+ *    so repeated checks return `304 Not Modified` without consuming the 60/hr unauthenticated IP quota.
+ * 2. Automatic Fallback: GitHub Releases Atom XML feed (`https://github.com/<owner>/<repo>/releases.atom`)
+ *    served from github.com's web CDN with zero REST API rate limit — automatically used whenever
+ *    `api.github.com` returns 403/429/5xx or fails to connect.
  */
 class GitHubReleaseChecker(
     private val releasesApiUrl: String = DEFAULT_RELEASES_API_URL,
-    private val appVersion: String = "0.2.2",
+    private val releasesAtomUrl: String = DEFAULT_RELEASES_ATOM_URL,
+    private val appVersion: String = "0.3.1",
     private val httpClient: OkHttpClient = defaultHttpClient(),
 ) {
     private val json = Json {
@@ -66,31 +72,94 @@ class GitHubReleaseChecker(
         explicitNulls = false
     }
 
+    @Volatile
+    private var cachedEtag: String? = null
+
+    @Volatile
+    private var cachedReleases: List<GitHubReleaseDto>? = null
+
     suspend fun checkForUpdate(currentVersionName: String): UpdateCheckResult = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
+        // Attempt 1: GitHub Releases JSON API
+        val apiResult = fetchFromReleasesApi(currentVersionName)
+        if (apiResult is UpdateCheckResult.Success) {
+            return@withContext apiResult
+        }
+
+        // Attempt 2: Official GitHub Releases Atom XML feed (no 60/hr REST API rate limit)
+        val atomResult = fetchFromReleasesAtom(currentVersionName)
+        if (atomResult is UpdateCheckResult.Success) {
+            return@withContext atomResult
+        }
+
+        // Return the more specific failure message
+        apiResult
+    }
+
+    private fun fetchFromReleasesApi(currentVersionName: String): UpdateCheckResult {
+        val reqBuilder = Request.Builder()
             .url(releasesApiUrl)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "SondyAndroid/$appVersion")
-            .get()
-            .build()
+        cachedEtag?.let { etag -> reqBuilder.header("If-None-Match", etag) }
+        val request = reqBuilder.get().build()
 
-        try {
+        return try {
             httpClient.newCall(request).execute().use { resp ->
+                if (resp.code == 304) {
+                    val cached = cachedReleases
+                    if (cached != null) {
+                        return UpdateCheckResult.Success(selectLatestRelease(cached, currentVersionName))
+                    }
+                }
                 if (!resp.isSuccessful) {
-                    return@withContext UpdateCheckResult.Failure("暂时无法获取版本信息，请稍后再试")
+                    return UpdateCheckResult.Failure("暂时无法获取版本信息，请稍后再试")
                 }
                 val rawBody = resp.body?.string().orEmpty()
                 if (rawBody.isBlank()) {
-                    return@withContext UpdateCheckResult.Success(null)
+                    return UpdateCheckResult.Success(null)
                 }
                 val releases = runCatching {
                     json.decodeFromString(ListSerializer(GitHubReleaseDto.serializer()), rawBody)
                 }.getOrElse {
-                    return@withContext UpdateCheckResult.Failure("版本信息解析失败，请稍后再试")
+                    return UpdateCheckResult.Failure("版本信息解析失败，请稍后再试")
                 }
-                val best = selectLatestRelease(releases, currentVersionName)
-                UpdateCheckResult.Success(best)
+                resp.header("ETag")?.takeIf { it.isNotBlank() }?.let { etag ->
+                    cachedEtag = etag
+                    cachedReleases = releases
+                }
+                UpdateCheckResult.Success(selectLatestRelease(releases, currentVersionName))
+            }
+        } catch (_: Exception) {
+            UpdateCheckResult.Failure("网络连接异常，暂时无法检查更新")
+        }
+    }
+
+    private fun fetchFromReleasesAtom(currentVersionName: String): UpdateCheckResult {
+        if (releasesAtomUrl.isBlank()) {
+            return UpdateCheckResult.Failure("暂时无法获取版本信息，请稍后再试")
+        }
+        val request = Request.Builder()
+            .url(releasesAtomUrl)
+            .header("Accept", "application/atom+xml, application/xml, text/xml")
+            .header("User-Agent", "SondyAndroid/$appVersion")
+            .get()
+            .build()
+
+        return try {
+            httpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return UpdateCheckResult.Failure("暂时无法获取版本信息，请稍后再试")
+                }
+                val xml = resp.body?.string().orEmpty()
+                if (xml.isBlank()) {
+                    return UpdateCheckResult.Success(null)
+                }
+                val releases = parseReleasesAtom(xml)
+                if (releases.isEmpty()) {
+                    return UpdateCheckResult.Failure("暂时无法获取版本信息，请稍后再试")
+                }
+                UpdateCheckResult.Success(selectLatestRelease(releases, currentVersionName))
             }
         } catch (_: Exception) {
             UpdateCheckResult.Failure("网络连接异常，暂时无法检查更新")
@@ -100,14 +169,74 @@ class GitHubReleaseChecker(
     companion object {
         const val DEFAULT_RELEASES_API_URL =
             "https://api.github.com/repos/EstimateFaster/sondy-android/releases?per_page=10"
+        const val DEFAULT_RELEASES_ATOM_URL =
+            "https://github.com/EstimateFaster/sondy-android/releases.atom"
 
         private val ALLOWED_HOSTS = setOf("github.com", "objects.githubusercontent.com")
+        private val ENTRY_REGEX = Regex("""<entry>([\s\S]*?)</entry>""")
+        private val LINK_HREF_REGEX = Regex("""<link[^>]*href="([^"]+)"[^>]*/?>""")
+        private val TITLE_REGEX = Regex("""<title[^>]*>([\s\S]*?)</title>""")
+        private val UPDATED_REGEX = Regex("""<updated[^>]*>([\s\S]*?)</updated>""")
+        private val CONTENT_REGEX = Regex("""<content[^>]*>([\s\S]*?)</content>""")
+        private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .callTimeout(20, TimeUnit.SECONDS)
             .build()
+
+        fun parseReleasesAtom(xml: String): List<GitHubReleaseDto> {
+            return ENTRY_REGEX.findAll(xml).mapNotNull { match ->
+                val block = match.groupValues[1]
+                val href = LINK_HREF_REGEX.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val tag = href.substringAfter("/releases/tag/", missingDelimiterValue = "").trim()
+                if (tag.isBlank()) return@mapNotNull null
+
+                val title = decodeXmlEntities(TITLE_REGEX.find(block)?.groupValues?.getOrNull(1).orEmpty()).trim()
+                val updated = UPDATED_REGEX.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val rawContent = CONTENT_REGEX.find(block)?.groupValues?.getOrNull(1).orEmpty()
+                val body = htmlContentToPlainLines(decodeXmlEntities(rawContent))
+
+                val repoBase = href.substringBefore("/releases/tag/")
+                val apkUrl = "$repoBase/releases/download/$tag/sondy-android-$tag-release.apk"
+
+                GitHubReleaseDto(
+                    tagName = tag,
+                    name = title.ifBlank { "Sondy Android $tag" },
+                    body = body,
+                    draft = false,
+                    prerelease = tag.contains("-"),
+                    htmlUrl = href,
+                    publishedAt = updated,
+                    assets = listOf(
+                        GitHubReleaseAssetDto(
+                            name = "sondy-android-$tag-release.apk",
+                            browserDownloadUrl = apkUrl,
+                        ),
+                    ),
+                )
+            }.toList()
+        }
+
+        private fun decodeXmlEntities(raw: String): String = raw
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+
+        private fun htmlContentToPlainLines(html: String): String {
+            return html
+                .replace(Regex("""<li[^>]*>""", RegexOption.IGNORE_CASE), "\n- ")
+                .replace(Regex("""<br\s*/?>|</p>|</div>|</li>|</h[1-6]>""", RegexOption.IGNORE_CASE), "\n")
+                .replace(HTML_TAG_REGEX, "")
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+        }
 
         fun selectLatestRelease(
             releases: List<GitHubReleaseDto>,

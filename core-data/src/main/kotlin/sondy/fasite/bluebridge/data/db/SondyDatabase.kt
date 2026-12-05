@@ -9,7 +9,9 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
 import androidx.room.withTransaction
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -51,6 +53,9 @@ interface BookDao {
 
     @Query("UPDATE books SET lastListenedChapterId = :chapterId, lastListenedPositionMs = :positionMs, lastListenedAt = :listenedAt, updatedAt = :listenedAt WHERE bookId = :bookId AND ownerId = :ownerId")
     suspend fun updateLastListened(bookId: String, ownerId: String, chapterId: String, positionMs: Long, listenedAt: Long)
+
+    @Query("UPDATE books SET sortOrder = :sortOrder WHERE bookId = :bookId AND ownerId = :ownerId")
+    suspend fun updateSortOrder(bookId: String, ownerId: String, sortOrder: Int)
 
     @Query("DELETE FROM books WHERE bookId = :bookId AND ownerId = :ownerId")
     suspend fun deleteBook(bookId: String, ownerId: String)
@@ -175,7 +180,7 @@ interface PlaybackStateDao {
         ModelProfileEntity::class,
         PlaybackStateEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class SondyDatabase : RoomDatabase() {
@@ -199,12 +204,33 @@ abstract class SondyDatabase : RoomDatabase() {
         }
     }
 
+    /**
+     * Persists custom Library shelf ordering without touching `updatedAt`,
+     * so Home screen's recency-ordered shelf remains completely independent.
+     */
+    suspend fun updateBookSortOrders(ownerId: String, orderedBookIds: List<String>) {
+        withTransaction {
+            val dao = bookDao()
+            orderedBookIds.forEachIndexed { idx, bookId ->
+                dao.updateSortOrder(bookId = bookId, ownerId = ownerId, sortOrder = idx + 1)
+            }
+        }
+    }
+
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN sortOrder INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): SondyDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SondyDatabase::class.java,
                 "sondy_local.db",
-            ).build()
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
     }
 }
