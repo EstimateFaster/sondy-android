@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -138,12 +141,7 @@ class SondyEmulatorScreenshotTest {
         )
     }
 
-    private fun captureScreen(fileName: String, themeMode: ThemeMode, content: @Composable () -> Unit) {
-        composeRule.setContent {
-            SondyAppTheme(themeMode = themeMode) {
-                content()
-            }
-        }
+    private fun saveRootScreenshot(fileName: String) {
         composeRule.waitForIdle()
         val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
@@ -164,66 +162,81 @@ class SondyEmulatorScreenshotTest {
             RoleBindingEntity("r2", "b1", "陈默", 19, "v2", "暮川", "男声 · 低沉"),
         )
 
-        captureScreen("01_login_light", ThemeMode.LIGHT) {
-            WelcomeAuthScreen(authBusy = false, authError = null, onStartGitHubLogin = {}, onDismissError = {})
-        }
-        captureScreen("02_login_dark", ThemeMode.DARK) {
-            WelcomeAuthScreen(authBusy = false, authError = null, onStartGitHubLogin = {}, onDismissError = {})
-        }
-        captureScreen("03_home_light", ThemeMode.LIGHT) {
-            Box(Modifier.fillMaxSize()) {
-                HomeScreen(ui, player, clock, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
-                SondyFloatingDock(MainTab.HOME, {}, {}, Modifier.align(Alignment.BottomCenter))
+        val cases: List<Triple<String, ThemeMode, @Composable () -> Unit>> = listOf(
+            Triple("01_login_light", ThemeMode.LIGHT) {
+                WelcomeAuthScreen(authBusy = false, authError = null, onStartGitHubLogin = {}, onDismissError = {})
+            },
+            Triple("02_login_dark", ThemeMode.DARK) {
+                WelcomeAuthScreen(authBusy = false, authError = null, onStartGitHubLogin = {}, onDismissError = {})
+            },
+            Triple("03_home_light", ThemeMode.LIGHT) {
+                Box(Modifier.fillMaxSize()) {
+                    HomeScreen(ui, player, clock, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                    SondyFloatingDock(MainTab.HOME, {}, {}, Modifier.align(Alignment.BottomCenter))
+                }
+            },
+            Triple("04_home_dark", ThemeMode.DARK) {
+                Box(Modifier.fillMaxSize()) {
+                    HomeScreen(ui, player, clock, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                    SondyFloatingDock(MainTab.HOME, {}, {}, Modifier.align(Alignment.BottomCenter))
+                }
+            },
+            Triple("05_library_light", ThemeMode.LIGHT) {
+                Box(Modifier.fillMaxSize()) {
+                    LibraryScreen(ui, hasMiniPlayer = true, onToggleViewMode = {}, onOpenImport = {}, onLoadDebugSample = {}, onOpenBook = {})
+                    SondyMiniPlayer(player.bookTitle, "第 1 章 · 港湾旧事", player.cover!!, true, 0.35f, {}, {}, {}, {}, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = 86.dp))
+                    SondyFloatingDock(MainTab.LIBRARY, {}, {}, Modifier.align(Alignment.BottomCenter))
+                }
+            },
+            Triple("06_book_detail_light", ThemeMode.LIGHT) {
+                BookDetailScreen(ui.books[1], roles, player, hasMiniPlayer = false, {}, {}, { _, _ -> }, { _, _ -> }, {}, {}, {}, { _, _ -> }, {}, {})
+            },
+            Triple("07_generating_light", ThemeMode.LIGHT) {
+                GeneratingTaskScreen(ui.books[0], roles, false, clock, {}, {}, {}, { _, _ -> }, {}, { _, _ -> }, {}, {})
+            },
+            Triple("08_player_light", ThemeMode.LIGHT) {
+                FullPlayerScreen(player, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+            },
+            Triple("09_profile_light", ThemeMode.LIGHT) {
+                Box(Modifier.fillMaxSize()) {
+                    ProfileScreen(ui, clock, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                    SondyFloatingDock(MainTab.PROFILE, {}, {}, Modifier.align(Alignment.BottomCenter))
+                }
+            },
+            Triple("10_subscription_ticket_light", ThemeMode.LIGHT) {
+                SubscriptionCenterScreen(ui, clock, {}, {}, {}, { _, _ -> })
+            },
+            Triple("11_subscription_ticket_dark", ThemeMode.DARK) {
+                SubscriptionCenterScreen(ui, clock, {}, {}, {}, { _, _ -> })
+            },
+            Triple("12_quota_light", ThemeMode.LIGHT) {
+                UsageQuotaScreen(ui, clock, {}, {}, {})
+            },
+            Triple("13_voices_light", ThemeMode.LIGHT) {
+                VoicesScreen(ui.voices, null, {}, {}, {})
+            },
+            Triple("14_custom_models_light", ThemeMode.LIGHT) {
+                CustomModelsScreen(ui, {}, {}, { _, _ -> }, { _, _, _, _, _, _, _ -> }, { _, _, _, _, _, _, _, _, _, _ -> }, { _, _ -> })
+            },
+            Triple("15_settings_light", ThemeMode.LIGHT) {
+                SettingsScreen(ui, {}, {}, {}, {}, {}, {}, {}, {})
+            },
+            Triple("16_import_light", ThemeMode.LIGHT) {
+                ImportTxtScreen({}, { _, _, _, _ -> }, {}, {})
+            },
+        )
+
+        var currentIndex by mutableIntStateOf(0)
+        composeRule.setContent {
+            val (_, mode, screen) = cases[currentIndex]
+            SondyAppTheme(themeMode = mode) {
+                screen()
             }
         }
-        captureScreen("04_home_dark", ThemeMode.DARK) {
-            Box(Modifier.fillMaxSize()) {
-                HomeScreen(ui, player, clock, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
-                SondyFloatingDock(MainTab.HOME, {}, {}, Modifier.align(Alignment.BottomCenter))
-            }
-        }
-        captureScreen("05_library_light", ThemeMode.LIGHT) {
-            Box(Modifier.fillMaxSize()) {
-                LibraryScreen(ui, hasMiniPlayer = true, onToggleViewMode = {}, onOpenImport = {}, onLoadDebugSample = {}, onOpenBook = {})
-                SondyMiniPlayer(player.bookTitle, "第 1 章 · 港湾旧事", player.cover!!, true, 0.35f, {}, {}, {}, {}, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = 86.dp))
-                SondyFloatingDock(MainTab.LIBRARY, {}, {}, Modifier.align(Alignment.BottomCenter))
-            }
-        }
-        captureScreen("06_book_detail_light", ThemeMode.LIGHT) {
-            BookDetailScreen(ui.books[1], roles, player, hasMiniPlayer = false, {}, {}, { _, _ -> }, { _, _ -> }, {}, {}, {}, { _, _ -> }, {}, {})
-        }
-        captureScreen("07_generating_light", ThemeMode.LIGHT) {
-            GeneratingTaskScreen(ui.books[0], roles, false, clock, {}, {}, {}, { _, _ -> }, {}, { _, _ -> }, {}, {})
-        }
-        captureScreen("08_player_light", ThemeMode.LIGHT) {
-            FullPlayerScreen(player, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
-        }
-        captureScreen("09_profile_light", ThemeMode.LIGHT) {
-            Box(Modifier.fillMaxSize()) {
-                ProfileScreen(ui, clock, {}, {}, {}, {}, {}, {}, {}, {}, {})
-                SondyFloatingDock(MainTab.PROFILE, {}, {}, Modifier.align(Alignment.BottomCenter))
-            }
-        }
-        captureScreen("10_subscription_ticket_light", ThemeMode.LIGHT) {
-            SubscriptionCenterScreen(ui, clock, {}, {}, {}, { _, _ -> })
-        }
-        captureScreen("11_subscription_ticket_dark", ThemeMode.DARK) {
-            SubscriptionCenterScreen(ui, clock, {}, {}, {}, { _, _ -> })
-        }
-        captureScreen("12_quota_light", ThemeMode.LIGHT) {
-            UsageQuotaScreen(ui, clock, {}, {}, {})
-        }
-        captureScreen("13_voices_light", ThemeMode.LIGHT) {
-            VoicesScreen(ui.voices, null, {}, {}, {})
-        }
-        captureScreen("14_custom_models_light", ThemeMode.LIGHT) {
-            CustomModelsScreen(ui, {}, {}, { _, _ -> }, { _, _, _, _, _, _, _ -> }, { _, _, _, _, _, _, _, _, _, _ -> }, { _, _ -> })
-        }
-        captureScreen("15_settings_light", ThemeMode.LIGHT) {
-            SettingsScreen(ui, {}, {}, {}, {}, {}, {}, {}, {})
-        }
-        captureScreen("16_import_light", ThemeMode.LIGHT) {
-            ImportTxtScreen({}, { _, _, _, _ -> }, {}, {})
+
+        cases.indices.forEach { idx ->
+            composeRule.runOnIdle { currentIndex = idx }
+            saveRootScreenshot(cases[idx].first)
         }
     }
 }
