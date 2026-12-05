@@ -52,14 +52,14 @@ class TxtImportException(message: String, val isEncodingFailure: Boolean = false
 object TxtImportEngine {
 
     private val CHAPTER_HEADING_REGEX = Regex(
-        """^\s*(?:第\s*[零一二三四五六七八九十百千万两0-9]+\s*[章节回卷部篇集].*|(?:chapter|CHAPTER)\s+\d+.*|[0-9]{1,3}\s*[.、]\s*\S.*)$""",
+        """^\s*(?:第\s*[零一二三四五六七八九十百千万两0-9]+\s*[章节回卷部篇集].*|(?i:chapter)\s+\d+.*|[0-9]{1,3}\s*[.、]\s*\S.*)$""",
     )
 
     private const val MAX_HEADING_LENGTH = 44
     private const val DEFAULT_CHUNK_CHARS = 2600
     private const val MAX_FILE_BYTES = 64L * 1024L * 1024L // 64 MB safety guard
 
-    fun detectCharset(sampleBytes: ByteArray): Charset {
+    fun detectCharset(sampleBytes: ByteArray, isTruncatedSample: Boolean = false): Charset {
         if (sampleBytes.size >= 3 &&
             sampleBytes[0] == 0xEF.toByte() &&
             sampleBytes[1] == 0xBB.toByte() &&
@@ -91,29 +91,27 @@ object TxtImportEngine {
         }
 
         // Try strict UTF-8 decoding
-        if (canDecodeStrictly(sampleBytes, Charsets.UTF_8)) {
+        if (canDecodeStrictly(sampleBytes, Charsets.UTF_8, isTruncatedSample)) {
             return Charsets.UTF_8
         }
 
         // Try GB18030 (superset of GBK / GB2312)
         val gb18030 = runCatching { Charset.forName("GB18030") }.getOrElse { Charset.forName("GBK") }
-        if (canDecodeStrictly(sampleBytes, gb18030)) {
+        if (canDecodeStrictly(sampleBytes, gb18030, isTruncatedSample)) {
             return gb18030
         }
 
         throw TxtImportException("无法自动识别文件编码，请手动选择 UTF-8、GB18030 或 UTF-16", isEncodingFailure = true)
     }
 
-    private fun canDecodeStrictly(bytes: ByteArray, charset: Charset): Boolean {
-        // Trim last 3 bytes to avoid false failures on a multibyte sequence split at sample boundary
-        val safeLen = if (bytes.size > 64) bytes.size - 3 else bytes.size
+    private fun canDecodeStrictly(bytes: ByteArray, charset: Charset, isTruncatedSample: Boolean): Boolean {
         val decoder = charset.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
-        return runCatching {
-            decoder.decode(ByteBuffer.wrap(bytes, 0, safeLen))
-            true
-        }.getOrDefault(false)
+        val inBuf = ByteBuffer.wrap(bytes)
+        val outBuf = java.nio.CharBuffer.allocate(bytes.size + 16)
+        val result = decoder.decode(inBuf, outBuf, !isTruncatedSample)
+        return result.isUnderflow
     }
 
     fun importFromStream(
@@ -159,7 +157,7 @@ object TxtImportEngine {
             }
 
             val charset = when (charsetOption) {
-                TxtCharsetOption.AUTO -> detectCharset(sample)
+                TxtCharsetOption.AUTO -> detectCharset(sample, isTruncatedSample = totalBytes > sampleLen)
                 else -> Charset.forName(charsetOption.charsetName)
             }
 

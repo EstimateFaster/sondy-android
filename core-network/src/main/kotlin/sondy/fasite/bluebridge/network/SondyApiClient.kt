@@ -323,7 +323,12 @@ class SondyApiClient(
         serializer: KSerializer<T>,
     ): ApiResult<T> = withContext(Dispatchers.IO) {
         val url = buildUrl(path, emptyMap())
-        val request = Request.Builder().url(url).get().header("Accept", "application/json").build()
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .build()
         try {
             okHttpClient.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
@@ -421,6 +426,7 @@ class SondyApiClient(
         val builder = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
 
         // Strict origin check: never attach Sondy Bearer token to any foreign host
         if (!accessToken.isNullOrBlank() &&
@@ -519,6 +525,7 @@ class SondyApiClient(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val USER_AGENT = "SondyAndroid/0.1.0-foundation.1"
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
