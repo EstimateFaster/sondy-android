@@ -20,36 +20,37 @@
   - `322d9b2` / `739df36`：全面加固云端 OAuth App Links、前台 `ON_RESUME` 自动同步、`ACCOUNT_BANNED` 非破坏性提示、强更弹窗、订单状态自动轮询与音色游标分页
   - `3e2ca99`：彻底移除临时 `staging` 变体与模拟器测试工作流（仅保留正式生产配置 `sondy.fasite.bluebridge` → `https://sondy.fasite.cc`）；新增 `SondyMotion` 动效体系与 `PredictiveBackHandler` 交互式半预测返回，重构全屏播放器下滑收起与呼吸光效、底部 Dock 弹簧滑动胶囊、书封立体书脊质感、首页空态扇形书封与快捷探索入口，版本升级至 `0.2.0-preview.1`（`versionCode = 3`）
   - `cba62c0` / `e2817d4`（`v0.2.1`）：对接最新云端兑换码下单/核销与 `409 QUOTE_STALE` 重报、四档色系、底部 Tab 零闪黑切换、首页时段问候、关于与法律二级页、修复长用户名挤压标签。
-  - `6af8f62` / `39f2618`（**当前最新 `v0.2.2`，`versionCode = 5`**）：
-    - 订阅卡片回归克制极简（移除多余角标、印章与冗余文字，仅以四档差异化色彩与光影材质区分）；
-    - 重构为 Grok 风格简洁分段订阅选档页，收银台重构为多支付方式架构（微信支付 / 支付宝预留「即将支持」+ 兑换码支付）；
-    - 登录页背景升级为 Apple Music 质感仿真流体涟漪（Android 13+ 原生 AGSL GPU 着色器 + Android 12 流体径向网格兜底）；
-    - 本机加密缓存用户资料、订阅与额度，启动首帧即展示真实档位，彻底消除闪现 `Free`；
-    - 未读公告弹窗展示一次，禁用触控背景/返回键关闭，确认按钮锁定 3 秒倒计时；
-    - 移除后台版本检测接口依赖，新增 `GitHubReleaseChecker` 对接 GitHub Releases 并在每次启动自动检测更新（含 4 项 `GitHubReleaseCheckerTest` 单测）；
-    - 全仓面向用户文案排查清零内部开发术语。
+  - `6af8f62` / `39f2618`（`v0.2.2`，`versionCode = 5`）：极简订阅票券材质、流体涟漪登录页、本地加密首帧缓存、3 秒锁定未读公告弹窗、GitHub Releases 启动自动检测更新、清除用户界面开发术语。
+  - `0d7f6dc`（**当前最新 `v0.3.0`，`versionCode = 6`**）：
+    - **云端 + 客户端联合移除折算升级**：变更订阅档位改为按目标方案原价购买（`action = "purchase"`），支付后立即替代当前订阅并开启全新单月周期（Sondy Cloud `f85edb1` 已部署至生产 `https://sondy.fasite.cc`，Worker `b2740dec-a64b-425f-8f8a-92ea20094a5c`）；
+    - **端到端修复兑换码核销「不可用」**：Cloud 兼容去连字符/全角破折号/空白字符多候选匹配、支持现役会员更换档位原价核销、明确返回档位/面值不符原因；Admin 面板移除列表行失效复制按钮与废弃 `upgrade` 选项；
+    - **修复长篇 TXT（如 170 章 / 148 万字）偶发 0 章节**：`SondyDatabase.upsertBookWithChapters` 原子事务写入 + `ChapterDao.observeAllChaptersForOwner` 纳入 Flow 组合观察；
+    - **修复封面导入「无法打开图片」+ 新增封面框选裁切页（`CoverCropScreen`）**：切换至 `PickVisualMedia(ImageOnly)` 与单次 `ImageDecoder`（兼容 HEIC/WebP 并自动处理 EXIF 方向），支持 2:3 封面双指缩放与拖动构图；
+    - **修复 Android 深色模式与登录页状态栏图标反差**：通过 `WindowCompat.getInsetsController` 动态同步状态栏/导航栏图标明暗；
+    - **流体动态背景与弹簧滑块动效**：抽象复用 `ResonanceFluidBackground` 至关于页顶部卡片与四档订阅票券（保留原色与材质）；新增 `SondySlidingSegmentedControl` 应用于订阅选档与设置外观切换；优化底部导航栏图文间距与视觉重心；
+    - **全新支付页重构 & 「我的」列表精简**：新增微信支付、支付宝、云闪付、兑换码矢量品牌图标，取消常驻输入框改为底部弹窗输入并确保占位符与输入文本严格居中；移除「自定义模型」副标题，在「订单记录」实时显示待支付订单数。
 - **技术栈与最低支持**：Kotlin `2.1.0` + Jetpack Compose（BOM `2025.01.01`）+ Material 3 + Media3 `1.5.1` + Room `2.6.1` + DataStore `1.1.2` + OkHttp `4.12.0` + Android Keystore AES-256-GCM；`minSdk = 31`（Android 12+），`compileSdk = 35`，`targetSdk = 35`，无 WebView 包壳，已启用 `android:enableOnBackInvokedCallback="true"`。
 
 ### 1.2 GitHub Actions 实际通过记录
 | 仓库与工作流 | Run ID | 状态 | 运行链接 | 验证内容 |
 |---|---|---|---|---|
-| **sondy-android · CI**（`v0.2.2`） | `47525274041` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47525274041 | Gradle Wrapper 校验、安全卫生检查、全模块 JVM/契约测试（含 `GitHubReleaseCheckerTest`）、Android Lint（0 Error）、`assembleDebug` |
-| **sondy-android · Release & Prerelease Build**（`v0.2.2`） | `47525840672` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47525840672 | Secrets 注入正式签名库并清理、Release 单测与 Lint、R8 混淆与资源压缩、`apksigner` 校验、`aapt2` 校验、DEX 零 `DebugMockGenerationEngine` 校验、`SHA256SUMS.txt`、发布 GitHub Prerelease |
-| **sondy-android · CI / Release**（`v0.2.1`） | `47519961162` / `47520297207` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47520297207 | 上一阶段预发布验证 |
-| **sondy-cloud · CI**（`c2b0426`） | `47514465845` | **PASS** | https://github.com/EstimateFaster/sondy-cloud/actions/runs/47514465845 | 后端移除 staging 环境、配置生产 App Links、Resonance 风格零脚本兜底与错误页、全仓 TypeScript/单测/集成测试与安全扫描 |
+| **sondy-android · CI**（`v0.3.0`） | `47533358076` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47533358076 | Gradle Wrapper 校验、安全卫生检查、全模块 JVM/契约测试、Android Lint（0 Error）、`assembleDebug` |
+| **sondy-android · Release & Prerelease Build**（`v0.3.0`） | `47533916660` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47533916660 | Secrets 注入正式签名库并清理、Release 单测与 Lint、R8 混淆与资源压缩、`apksigner` 校验、`aapt2` 校验、DEX 零 `DebugMockGenerationEngine` 校验、`SHA256SUMS.txt`、发布 GitHub Prerelease |
+| **sondy-cloud · CI & 生产部署**（`f85edb1`） | `47532026237` | **PASS** | https://github.com/EstimateFaster/sondy-cloud/actions/runs/47532026237 | 30 个测试文件 / **321 项测试全过**；通过 Wrangler 实装部署生产 `https://sondy.fasite.cc`（Worker `b2740dec-a64b-425f-8f8a-92ea20094a5c`，Admin `buildId: 7d94e4a5efc4`） |
+| **sondy-android · CI / Release**（`v0.2.2`） | `47525274041` / `47525840672` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47525840672 | 上一阶段预发布验证 |
 
 ### 1.3 GitHub Releases 最新预发布记录与 APK 摘要
-- **最新 Release 地址**：https://github.com/EstimateFaster/sondy-android/releases/tag/v0.2.2
+- **最新 Release 地址**：https://github.com/EstimateFaster/sondy-android/releases/tag/v0.3.0
 - **属性**：`prerelease: true`，`draft: false`，`make_latest: false`（仅发布正式生产配置单包，已彻底移除 staging 变体）
 
 | 产物文件名 | 包名 (`applicationId`) | 版本 (`versionName` / `versionCode`) | `minSdk` / `targetSdk` | 大小 | APK SHA-256（CI 与 Release `digest` 一致） |
 |---|---|---|---|---|---|
-| `sondy-android-v0.2.2-release.apk` | `sondy.fasite.bluebridge` | `0.2.2` / `5` | `31` / `35` | 5,792,770 B | `93ada676836ae9ffe4e230a169b9f7b0e898a159fd90eac005100c2d75448433` |
-| `SHA256SUMS.txt` | — | — | — | 99 B | `285c04e55a316f1a28ea4e32a8dfc8e928d7ad5455d09edba7595dafc6582113` |
+| `sondy-android-v0.3.0-release.apk` | `sondy.fasite.bluebridge` | `0.3.0` / `6` | `31` / `35` | 5,841,922 B | `2481f59c1634cfccb88d762e8ee4679f756d6bdaac20c7f1955f133faea2ca2d` |
+| `SHA256SUMS.txt` | — | — | — | 99 B | `8443c3436d04bba45d080ccc7d4fab4257c1192afefc07cbbe8839273c70667e` |
 
 - **公开下载地址**：
-  - Release APK（对接 `https://sondy.fasite.cc`）：https://github.com/EstimateFaster/sondy-android/releases/download/v0.2.2/sondy-android-v0.2.2-release.apk
-  - SHA256SUMS：https://github.com/EstimateFaster/sondy-android/releases/download/v0.2.2/SHA256SUMS.txt
+  - Release APK（对接 `https://sondy.fasite.cc`）：https://github.com/EstimateFaster/sondy-android/releases/download/v0.3.0/sondy-android-v0.3.0-release.apk
+  - SHA256SUMS：https://github.com/EstimateFaster/sondy-android/releases/download/v0.3.0/SHA256SUMS.txt
 
 ---
 
