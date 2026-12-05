@@ -16,6 +16,7 @@ import sondy.fasite.bluebridge.data.storage.LocalStorageManager
 import sondy.fasite.bluebridge.engine.EngineBindings
 import sondy.fasite.bluebridge.engine.GenerationEngine
 import sondy.fasite.bluebridge.network.CustomModelConnectionTester
+import sondy.fasite.bluebridge.network.GitHubReleaseChecker
 import sondy.fasite.bluebridge.network.SondyApiClient
 import sondy.fasite.bluebridge.player.SondyAudioPlayer
 
@@ -36,6 +37,8 @@ class SondyApplication : Application() {
     lateinit var prefsStore: AppPreferencesStore
         private set
     lateinit var apiClient: SondyApiClient
+        private set
+    lateinit var releaseChecker: GitHubReleaseChecker
         private set
     lateinit var modelTester: CustomModelConnectionTester
         private set
@@ -61,6 +64,9 @@ class SondyApplication : Application() {
             onSessionInvalidated = {
                 _sessionInvalidatedEvents.tryEmit(Unit)
             },
+            appVersion = BuildConfig.VERSION_NAME,
+        )
+        releaseChecker = GitHubReleaseChecker(
             appVersion = BuildConfig.VERSION_NAME,
         )
 

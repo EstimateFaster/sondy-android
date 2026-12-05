@@ -1,5 +1,8 @@
 package sondy.fasite.bluebridge.ui
 
+import android.graphics.RuntimeShader
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -29,9 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +43,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import sondy.fasite.bluebridge.BuildConfig
 import sondy.fasite.bluebridge.designsystem.*
 
@@ -102,49 +108,35 @@ fun WelcomeAuthScreen(
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
-    val heroBg = if (colors.isDark) Color(0xFF0F0D0A) else Color(0xFF191510)
     val haptic = LocalHapticFeedback.current
     var showTerms by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
-    val rippleTransition = rememberInfiniteTransition(label = "authAcoustic")
-    val ripplePhase by rippleTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ripplePhase",
-    )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.paper),
     ) {
-        // Top 54% Brand Ink Panel with subtle living acoustic ripples
+        // Top 54% Brand Panel with Apple Music-inspired fluid liquid ripple mesh
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.54f)
-                .background(heroBg),
+                .weight(0.54f),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val origin = Offset(size.width * 0.86f, size.height * 0.34f)
-                val maxR = size.maxDimension * 0.72f
-                repeat(3) { idx ->
-                    val p = (ripplePhase + idx / 3f) % 1f
-                    val radius = maxR * (0.16f + 0.84f * p)
-                    val alpha = (1f - p) * 0.14f
-                    drawCircle(
-                        color = Color(0xFFD98B6A).copy(alpha = alpha),
-                        radius = radius,
-                        center = origin,
-                        style = Stroke(width = 1.2.dp.toPx()),
-                    )
-                }
-            }
+            FluidRippleMeshBackground(modifier = Modifier.fillMaxSize())
+            // Subtle bottom-left reading scrim for effortless white wordmark legibility
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0x140E0B08),
+                            0.65f to Color(0x280E0B08),
+                            1.0f to Color(0x660E0B08),
+                        ),
+                    ),
+            )
             SondyRevealBlock(
                 delayMillis = 40,
                 modifier = Modifier
@@ -464,5 +456,160 @@ fun LegalDocumentSheet(
             Spacer(Modifier.height(8.dp))
             SondyButton(text = "我已阅读并了解", onClick = onDismiss, style = ButtonStyle.PRIMARY, modifier = Modifier.fillMaxWidth())
         }
+    }
+}
+
+/**
+ * Apple Music-inspired organic fluid mesh + liquid ripple background for the Login hero.
+ * Uses GPU-accelerated AGSL RuntimeShader on Android 13+ (API 33+) and a silky multi-layer
+ * drifting radial mesh fallback on Android 12 (API 31-32).
+ */
+@Composable
+fun FluidRippleMeshBackground(
+    modifier: Modifier = Modifier,
+) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        FluidRippleAgslCanvas(modifier = modifier)
+    } else {
+        FluidRippleMeshFallback(modifier = modifier)
+    }
+}
+
+private const val FLUID_RIPPLE_AGSL = """
+    uniform float2 resolution;
+    uniform float time;
+
+    half4 main(float2 fragCoord) {
+        float2 uv = fragCoord / max(resolution, float2(1.0, 1.0));
+        float aspect = resolution.x / max(resolution.y, 1.0);
+        float2 p = float2((uv.x - 0.5) * aspect, uv.y - 0.5);
+
+        float t = time * 0.42;
+
+        // Organic liquid domain warp (Apple Music fluid mesh feel)
+        float2 q = p;
+        q.x += 0.22 * sin(p.y * 2.6 + t * 1.15) + 0.12 * cos(p.x * 3.4 - t * 0.85);
+        q.y += 0.22 * cos(p.x * 2.4 - t * 0.95) + 0.12 * sin(p.y * 3.1 + t * 0.75);
+
+        // Two drifting fluid ripple centers creating soft interference swells
+        float2 c1 = float2(0.32 * aspect + 0.14 * sin(t * 0.7), -0.14 + 0.12 * cos(t * 0.6));
+        float2 c2 = float2(-0.18 * aspect + 0.16 * cos(t * 0.55), 0.26 + 0.10 * sin(t * 0.8));
+        float d1 = length(q - c1);
+        float d2 = length(q - c2);
+
+        float ripple1 = sin(d1 * 11.5 - t * 2.4) * exp(-d1 * 1.65);
+        float ripple2 = sin(d2 * 9.5 - t * 1.9 + 1.4) * exp(-d2 * 1.55);
+        float wave = 0.5 + 0.5 * clamp((ripple1 * 0.65 + ripple2 * 0.55), -1.0, 1.0);
+
+        // Smooth orbiting mesh aura blobs
+        float b1 = smoothstep(1.15, 0.08, length(q - float2(0.28 * aspect + 0.22 * sin(t * 0.62), -0.18 + 0.16 * cos(t * 0.48))));
+        float b2 = smoothstep(1.10, 0.05, length(q - float2(-0.30 * aspect + 0.20 * cos(t * 0.51), 0.28 + 0.18 * sin(t * 0.66))));
+        float b3 = smoothstep(0.95, 0.05, length(q - float2(0.05 * aspect + 0.26 * sin(t * 0.44 + 2.1), 0.08 + 0.20 * cos(t * 0.58))));
+
+        // Resonance rich nocturnal palette: Obsidian Ink, Terracotta, Warm Amber, Deep Pine
+        float3 colInk = float3(0.075, 0.062, 0.052);
+        float3 colTerracotta = float3(0.45, 0.20, 0.12);
+        float3 colAmber = float3(0.62, 0.37, 0.21);
+        float3 colPine = float3(0.11, 0.24, 0.19);
+
+        float3 col = colInk;
+        col = mix(col, colTerracotta, clamp(b1 * 0.78, 0.0, 1.0));
+        col = mix(col, colPine, clamp(b2 * 0.72, 0.0, 1.0));
+        col = mix(col, colAmber, clamp(b3 * 0.52 * wave, 0.0, 1.0));
+
+        // Subtle luminous liquid caustic highlight along gentle ripple crests
+        float caustic = pow(clamp(wave, 0.0, 1.0), 3.2) * (0.20 + 0.28 * b1);
+        col += float3(0.92, 0.76, 0.62) * caustic * 0.24;
+
+        // Soft editorial vignette keeping left wordmark crisp
+        float vig = smoothstep(1.35, 0.25, length(p * float2(0.85, 1.05)));
+        col *= (0.76 + 0.24 * vig);
+
+        return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
+    }
+"""
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun FluidRippleAgslCanvas(modifier: Modifier = Modifier) {
+    val shader = remember {
+        runCatching { RuntimeShader(FLUID_RIPPLE_AGSL) }.getOrNull()
+    }
+    if (shader == null) {
+        FluidRippleMeshFallback(modifier = modifier)
+        return
+    }
+    var elapsedSec by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var startNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (startNanos == 0L) startNanos = frameNanos
+                elapsedSec = ((frameNanos - startNanos) / 1_000_000_000f) % 3600f
+            }
+        }
+    }
+    Canvas(modifier = modifier.background(Color(0xFF13100D))) {
+        shader.setFloatUniform("resolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+        shader.setFloatUniform("time", elapsedSec)
+        drawRect(brush = ShaderBrush(shader))
+    }
+}
+
+@Composable
+private fun FluidRippleMeshFallback(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "fluidMeshFallback")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 16_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "fluidPhase",
+    )
+    Canvas(modifier = modifier.background(Color(0xFF13100D))) {
+        val w = size.width
+        val h = size.height
+        val maxDim = size.maxDimension
+
+        // Blob 1: Warm Terracotta liquid glow
+        val c1 = Offset(
+            x = w * (0.78f + 0.12f * sin(phase)),
+            y = h * (0.28f + 0.10f * cos(phase * 0.8f)),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x8899482C), Color(0x336E311C), Color.Transparent),
+                center = c1,
+                radius = maxDim * 0.78f,
+            ),
+        )
+
+        // Blob 2: Deep Pine Velvet swell
+        val c2 = Offset(
+            x = w * (0.22f + 0.14f * cos(phase * 0.7f)),
+            y = h * (0.76f + 0.10f * sin(phase * 0.9f)),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x88245241), Color(0x2A183B2E), Color.Transparent),
+                center = c2,
+                radius = maxDim * 0.74f,
+            ),
+        )
+
+        // Blob 3: Soft Amber Silk ripple highlight
+        val c3 = Offset(
+            x = w * (0.56f + 0.18f * sin(phase * 1.1f + 1.7f)),
+            y = h * (0.54f + 0.14f * cos(phase * 0.85f + 0.9f)),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x66C48453), Color(0x228C542F), Color.Transparent),
+                center = c3,
+                radius = maxDim * 0.56f,
+            ),
+        )
     }
 }

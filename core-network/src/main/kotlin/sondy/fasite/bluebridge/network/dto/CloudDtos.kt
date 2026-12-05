@@ -114,12 +114,12 @@ enum class SubscriptionActionType(val apiValue: String, val displayLabel: String
 
 enum class AppOrderStatus(val displayLabel: String) {
     PENDING_PAYMENT("待支付"),
-    PAYMENT_VERIFYING("支付核验中"),
-    PAID_PENDING_FULFILLMENT("已支付待履约"),
+    PAYMENT_VERIFYING("支付确认中"),
+    PAID_PENDING_FULFILLMENT("权益开通中"),
     COMPLETED("已完成"),
     CANCELLED("已取消"),
     EXPIRED("已过期"),
-    FULFILLMENT_ERROR("履约异常"),
+    FULFILLMENT_ERROR("开通异常"),
     UNKNOWN("状态未知"),
     ;
 

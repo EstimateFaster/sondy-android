@@ -33,14 +33,14 @@ fun ApiResult.Failure.userFacingMessage(): String = when (code) {
     ApiErrorCode.AUTH_REQUIRED, ApiErrorCode.SESSION_EXPIRED -> "登录已过期，请重新使用 GitHub 登录"
     ApiErrorCode.ACCOUNT_BANNED -> "当前账户已被限制访问，本地作品仍可继续收听"
     ApiErrorCode.ENTITLEMENT_REQUIRED -> "该功能需要有效付费订阅"
-    ApiErrorCode.QUOTE_EXPIRED, ApiErrorCode.QUOTE_STALE, ApiErrorCode.REVISION_CONFLICT -> "报价或订阅状态已变更，请重新确认后再提交"
-    ApiErrorCode.IDEMPOTENCY_CONFLICT -> "请勿重复提交，正在查询原订单状态"
-    ApiErrorCode.REDEMPTION_INVALID -> message.ifBlank { "支付凭证无效或已被使用" }
-    ApiErrorCode.FULFILLMENT_PENDING -> "支付已提交，正在确认履约状态，请稍后刷新订单"
-    ApiErrorCode.PLAN_NOT_AVAILABLE -> "当前订阅档位暂不可用"
-    ApiErrorCode.QUOTA_EXHAUSTED -> "内置使用额度已用完，额度恢复后需手动继续"
-    ApiErrorCode.RATE_LIMITED, ApiErrorCode.PROVIDER_RATE_LIMITED -> "请求过于频繁，请稍后重试"
-    ApiErrorCode.FEATURE_DISABLED -> message.ifBlank { "该功能暂未开放" }
-    ApiErrorCode.MAINTENANCE -> message.ifBlank { "服务正在维护中，本地作品仍可正常收听" }
-    else -> message.ifBlank { "请求失败（${rawCode.ifBlank { httpStatus.toString() }}）" }
+    ApiErrorCode.QUOTE_EXPIRED, ApiErrorCode.QUOTE_STALE, ApiErrorCode.REVISION_CONFLICT -> "价格或订阅状态已更新，请重新确认后再继续"
+    ApiErrorCode.IDEMPOTENCY_CONFLICT -> "订单正在处理中，请稍候查看最新状态"
+    ApiErrorCode.REDEMPTION_INVALID -> message.ifBlank { "兑换码无效或已被使用" }
+    ApiErrorCode.FULFILLMENT_PENDING -> "支付已确认，权益开通中，请稍后刷新查看"
+    ApiErrorCode.PLAN_NOT_AVAILABLE -> "当前订阅方案暂不可用"
+    ApiErrorCode.QUOTA_EXHAUSTED -> "当前额度已用完，恢复后可手动继续"
+    ApiErrorCode.RATE_LIMITED, ApiErrorCode.PROVIDER_RATE_LIMITED -> "操作过于频繁，请稍后再试"
+    ApiErrorCode.FEATURE_DISABLED -> "该功能暂未开放"
+    ApiErrorCode.MAINTENANCE -> "服务正在维护中，本地作品仍可正常收听"
+    else -> "请求暂时未能完成，请稍后重试"
 }

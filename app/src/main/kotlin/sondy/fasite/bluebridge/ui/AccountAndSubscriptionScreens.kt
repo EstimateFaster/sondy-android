@@ -184,7 +184,7 @@ fun ProfileScreen(
                     subtitleColor = if (uiState.exhaustedQuotaWindows.isNotEmpty()) colors.danger else null,
                     onClick = onOpenUsage,
                 )
-                SondyRow(title = "兑换凭证", icon = SondyIconName.Gift, onClick = onOpenRedeem)
+                SondyRow(title = "兑换码", icon = SondyIconName.Gift, onClick = onOpenRedeem)
                 SondyRow(title = "订单记录", icon = SondyIconName.FileIcon, onClick = onOpenOrders)
             }
         }
@@ -256,6 +256,12 @@ fun SubscriptionCenterScreen(
         it.parsedAction == SubscriptionActionType.PURCHASE || it.parsedAction == SubscriptionActionType.UPGRADE
     }.sortedBy { it.parsedPlan.rank }
 
+    // Grok-style selected plan tab index (defaults to recommended middle/highest option)
+    var selectedOfferIdx by remember(upgradeOrBuyOffers.size) {
+        mutableIntStateOf(if (upgradeOrBuyOffers.size >= 2) 1 else 0)
+    }
+    val safeOfferIdx = selectedOfferIdx.coerceIn(0, (upgradeOrBuyOffers.size - 1).coerceAtLeast(0))
+
     Column(modifier = Modifier.fillMaxSize().background(colors.paper)) {
         SondyTopBar(
             title = "订阅",
@@ -271,188 +277,157 @@ fun SubscriptionCenterScreen(
         )
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = SondyDimens.PagePad, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(
+                start = SondyDimens.PagePad,
+                end = SondyDimens.PagePad,
+                top = 12.dp,
+                bottom = 40.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            // Tier-specific collectible Subscription Ticket (Free / Go / Plus / Pro)
+            // Minimalist Tier Subscription Ticket (pure material & color differentiation)
             item {
                 val priceLabel = if (plan == PlanId.FREE) {
-                    "¥0 / 月"
+                    ""
                 } else {
                     renewOffer?.let { MoneyFormatter.formatMonthlyCny(it.monthlyPriceMinor) }
                         ?: when (plan) {
                             PlanId.GO -> "¥5 / 月"
                             PlanId.PLUS -> "¥15 / 月"
                             PlanId.PRO -> "¥25 / 月"
-                            else -> "—"
+                            else -> ""
                         }
                 }
                 val expiryLabel = if (plan == PlanId.FREE) {
-                    "内置基础额度 · 长期有效"
+                    "免费使用"
                 } else {
                     serverClock.formatDateCn(sub?.validUntil ?: sub?.periodEnd)
                 }
-                val firstBuyOffer = if (plan == PlanId.FREE) upgradeOrBuyOffers.firstOrNull() else null
+                val canRenewCurrent = plan != PlanId.FREE && uiState.commerceEnabled && renewOffer != null
                 SubscriptionTicketCard(
                     plan = plan,
                     isActive = if (plan == PlanId.FREE) true else isActivePaid,
                     expiryLabel = expiryLabel,
                     priceLabel = priceLabel,
-                    canRenew = if (plan == PlanId.FREE) {
-                        uiState.commerceEnabled && firstBuyOffer != null
-                    } else {
-                        uiState.commerceEnabled && renewOffer != null
-                    },
-                    actionLabel = if (plan == PlanId.FREE) "升级档位" else "续费 1 个月",
-                    footnoteText = if (plan == PlanId.FREE) "基础免费" else "单月周期 · 兑换码核销",
+                    canRenew = canRenewCurrent,
+                    actionLabel = "续费",
+                    footnoteText = if (plan == PlanId.FREE) "基础方案" else "单月周期",
                     onRenewClick = {
-                        if (plan == PlanId.FREE && firstBuyOffer != null) {
-                            onStartCheckout(firstBuyOffer.parsedAction, firstBuyOffer.parsedPlan)
-                        } else if (renewOffer != null) {
+                        if (renewOffer != null) {
                             onStartCheckout(SubscriptionActionType.RENEW, renewOffer.parsedPlan)
                         }
                     },
                 )
             }
 
-            // Usage Quota + Redeem Entry Strip
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surface,
-                        border = BorderStroke(1.dp, colors.line),
-                        modifier = Modifier
-                            .weight(1f)
-                            .sondyBouncyClick { onOpenUsage() },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier.size(32.dp).clip(CircleShape).background(colors.paper2),
-                                contentAlignment = Alignment.Center,
+            // Grok-inspired Minimalist Plan Selector & Upgrade Card
+            if (uiState.commerceEnabled && upgradeOrBuyOffers.isNotEmpty()) {
+                val activeOffer = upgradeOrBuyOffers[safeOfferIdx]
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text(
+                            text = if (plan == PlanId.FREE) "选择订阅方案" else "升级方案",
+                            style = type.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink3,
+                        )
+
+                        // Clean Segmented Tier Selector (only when multiple tiers exist)
+                        if (upgradeOrBuyOffers.size > 1) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.paper2,
+                                border = BorderStroke(1.dp, colors.line),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
                             ) {
-                                SondyIcon(SondyIconName.Timer, size = 16.dp, tint = colors.ink2)
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("使用额度", style = type.head.copy(fontSize = 14.sp), color = colors.ink, maxLines = 1)
-                                Text("三段独立周期", style = type.caption.copy(fontSize = 11.sp), color = colors.ink3, maxLines = 1)
+                                Row(modifier = Modifier.fillMaxSize().padding(3.dp)) {
+                                    upgradeOrBuyOffers.forEachIndexed { idx, offer ->
+                                        val selected = idx == safeOfferIdx
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .clip(CircleShape)
+                                                .background(if (selected) colors.ink else Color.Transparent)
+                                                .clickable { selectedOfferIdx = idx },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = offer.parsedPlan.displayName,
+                                                fontFamily = type.sansFamily,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) colors.paper else colors.ink2,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
+
+                        GrokStylePlanDetailCard(
+                            offer = activeOffer,
+                            onSelectAction = { onStartCheckout(activeOffer.parsedAction, activeOffer.parsedPlan) },
+                        )
                     }
+                }
+            } else if (!uiState.commerceEnabled) {
+                item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = colors.surface,
                         border = BorderStroke(1.dp, colors.line),
-                        modifier = Modifier
-                            .weight(1f)
-                            .sondyBouncyClick { onOpenRedeem() },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(13.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(
-                                modifier = Modifier.size(32.dp).clip(CircleShape).background(colors.accentSoft),
-                                contentAlignment = Alignment.Center,
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                SondyIcon(SondyIconName.Gift, size = 16.dp, tint = colors.accent)
+                                Text(
+                                    text = "订阅购买暂未开放",
+                                    style = type.sub.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                )
+                                Text(
+                                    text = "当前已生效的权益与本地功能均可正常使用",
+                                    style = type.caption,
+                                    color = colors.ink3,
+                                )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("兑换凭证", style = type.head.copy(fontSize = 14.sp), color = colors.ink, maxLines = 1)
-                                Text("使用兑换码", style = type.caption.copy(fontSize = 11.sp), color = colors.ink3, maxLines = 1)
+                            IconButton(onClick = onRefresh) {
+                                SondyIcon(SondyIconName.Refresh, size = 16.dp, tint = colors.ink3)
                             }
                         }
                     }
                 }
             }
 
-            if (!uiState.commerceEnabled) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.paper2,
-                        border = BorderStroke(1.dp, colors.line),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SondyIcon(SondyIconName.Info, size = 17.dp, tint = colors.ink2)
-                                Text(
-                                    text = "服务端当前暂未开放商业购买开关（commerceEnabled = false），开启后即可通过兑换码实时开通、续费或补差价升级。",
-                                    style = type.caption.copy(lineHeight = 18.sp),
-                                    color = colors.ink2,
-                                )
-                            }
-                            SondyButton(
-                                text = "刷新云端状态",
-                                icon = SondyIconName.Refresh,
-                                style = ButtonStyle.GHOST,
-                                height = 38.dp,
-                                onClick = onRefresh,
-                            )
-                        }
-                    }
-                }
-            } else if (upgradeOrBuyOffers.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = if (plan == PlanId.FREE) "可选订阅方案" else "补差价升级方案",
-                            style = type.sub.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = if (plan == PlanId.FREE) {
-                                "所有方案统一通过兑换凭证实时核销，单月周期，无自动扣款。"
-                            } else {
-                                "按当前周期剩余天数补差价升级，立即提升额度与权益，不延长到期日。"
-                            },
-                            style = type.caption,
-                            color = colors.ink3,
-                        )
-                    }
-                }
-                items(upgradeOrBuyOffers, key = { "${it.action}_${it.plan}" }) { offer ->
-                    PlanOfferTierCard(
-                        offer = offer,
-                        onClick = { onStartCheckout(offer.parsedAction, offer.parsedPlan) },
+            // Minimalist Navigation Rows (Quota / Redeem / Orders)
+            item {
+                Column {
+                    HorizontalDivider(color = colors.line)
+                    SondyRow(
+                        title = "使用额度",
+                        icon = SondyIconName.Timer,
+                        onClick = onOpenUsage,
                     )
-                }
-            } else {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surface,
-                        border = BorderStroke(1.dp, colors.line),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SondyIcon(SondyIconName.Check, size = 17.dp, tint = colors.ok)
-                            Text(
-                                text = "你当前已处于最高可用档位或暂无更多可升级方案，可在上方通行证直接续费。",
-                                style = type.caption,
-                                color = colors.ink2,
-                            )
-                        }
-                    }
+                    SondyRow(
+                        title = "兑换码",
+                        icon = SondyIconName.Gift,
+                        onClick = onOpenRedeem,
+                    )
+                    SondyRow(
+                        title = "订单记录",
+                        icon = SondyIconName.FileIcon,
+                        onClick = onOpenOrders,
+                    )
                 }
             }
         }
@@ -460,118 +435,119 @@ fun SubscriptionCenterScreen(
 }
 
 @Composable
-private fun PlanOfferTierCard(
+private fun GrokStylePlanDetailCard(
     offer: PlanOfferDto,
-    onClick: () -> Unit,
+    onSelectAction: () -> Unit,
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     val tier = offer.parsedPlan
-    val (tierAccent, tierSoft, tierTag) = when (tier) {
-        PlanId.GO -> Triple(Color(0xFF286B52), Color(0x18286B52), "松墨苍绿 · 轻量畅听")
-        PlanId.PLUS -> Triple(Color(0xFFA65233), Color(0x1AA65233), "暖陶赭金 · 进阶创作")
-        PlanId.PRO -> Triple(Color(0xFF9B7634), Color(0x1E9B7634), "黑曜曜金 · 旗舰高配")
-        PlanId.FREE, PlanId.UNKNOWN -> Triple(colors.ink2, colors.paper2, "基础免费")
+    val isUpgrade = offer.parsedAction == SubscriptionActionType.UPGRADE
+
+    val perks = buildList {
+        when (tier) {
+            PlanId.PRO -> add("最高档位五小时 / 每周 / 每月使用额度")
+            PlanId.PLUS -> add("进阶充裕的五小时 / 每周 / 每月使用额度")
+            else -> add("更充裕的五小时 / 每周 / 每月使用额度")
+        }
+        if (offer.entitlementSummary.builtinLlm || offer.entitlementSummary.builtinTts) {
+            add("内置语音合成与全部精选音色")
+        }
+        if (offer.entitlementSummary.canUseCustomModels) {
+            add("支持接入自定义语言与语音模型")
+        }
+        add("单月有效，无自动续费扣款")
     }
-    val ctaLabel = when (offer.parsedAction) {
-        SubscriptionActionType.UPGRADE -> "补差价升级"
-        SubscriptionActionType.RENEW -> "立即续费"
-        else -> "兑换开通"
+
+    val ctaText = when (offer.parsedAction) {
+        SubscriptionActionType.UPGRADE -> "升级至 ${tier.displayName}"
+        SubscriptionActionType.RENEW -> "续费 ${tier.displayName}"
+        else -> "开通 ${tier.displayName}"
     }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = colors.surface,
-        border = BorderStroke(1.dp, tierAccent.copy(alpha = 0.28f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .sondyBouncyClick(pressedScale = 0.975f) { onClick() },
+        border = BorderStroke(1.dp, colors.line2),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                Text(
+                    text = tier.displayName,
+                    fontFamily = type.serifFamily,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.ink,
+                )
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = tierTag,
-                        style = type.caption.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                        color = tierAccent,
+                        text = MoneyFormatter.formatMinorCny(offer.monthlyPriceMinor),
+                        fontFamily = type.serifFamily,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.ink,
                     )
+                    Text(
+                        text = " / 月",
+                        style = type.caption,
+                        color = colors.ink3,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+            }
+
+            HorizontalDivider(color = colors.line)
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                perks.forEach { perk ->
                     Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        SondyIcon(SondyIconName.Check, size = 15.dp, tint = colors.accent)
                         Text(
-                            text = tier.displayName,
-                            fontFamily = type.serifFamily,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = MoneyFormatter.formatMonthlyCny(offer.monthlyPriceMinor),
-                            style = type.mono.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            text = perk,
+                            style = type.sub,
                             color = colors.ink2,
-                            modifier = Modifier.padding(bottom = 4.dp),
-                        )
-                    }
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = tierAccent,
-                ) {
-                    Text(
-                        text = ctaLabel,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFFFFBF4),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
-                    )
-                }
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (offer.entitlementSummary.builtinLlm || offer.entitlementSummary.builtinTts) {
-                    Surface(shape = CircleShape, color = tierSoft) {
-                        Text(
-                            text = "更高内置额度",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = tierAccent,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-                if (offer.entitlementSummary.canUseCustomModels) {
-                    Surface(shape = CircleShape, color = tierSoft) {
-                        Text(
-                            text = "自定义 LLM / TTS",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = tierAccent,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
                 }
             }
+
+            if (isUpgrade) {
+                Text(
+                    text = "按当前周期剩余天数折算差价，不延长到期日。",
+                    style = type.caption,
+                    color = colors.ink3,
+                )
+            }
+
+            SondyButton(
+                text = ctaText,
+                style = ButtonStyle.PRIMARY,
+                height = 50.dp,
+                onClick = onSelectAction,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
+}
+
+private enum class PaymentMethodOption(val label: String, val available: Boolean) {
+    WECHAT("微信支付", false),
+    ALIPAY("支付宝", false),
+    REDEMPTION("兑换码", true),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -589,12 +565,14 @@ fun CheckoutScreen(
     val type = SondyTheme.typography
     val clipboard = LocalClipboardManager.current
     val session = uiState.checkout
+    var selectedMethod by remember { mutableStateOf(PaymentMethodOption.REDEMPTION) }
+    var methodHint by remember { mutableStateOf<String?>(null) }
     var redemptionCode by remember(session?.order?.orderId, session?.quote?.quoteId) { mutableStateOf("") }
     var completedOrder by remember { mutableStateOf<OrderDto?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().background(colors.paper)) {
         SondyTopBar(
-            title = if (completedOrder != null) "订阅已生效" else "兑换码核销支付",
+            title = if (completedOrder != null) "订阅已生效" else "确认支付",
             onBack = onBack,
         )
 
@@ -604,24 +582,24 @@ fun CheckoutScreen(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = SondyDimens.PagePad, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                    .padding(horizontal = SondyDimens.PagePad, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box(
-                        modifier = Modifier.size(28.dp).clip(CircleShape).background(colors.okSoft),
+                        modifier = Modifier.size(26.dp).clip(CircleShape).background(colors.okSoft),
                         contentAlignment = Alignment.Center,
                     ) {
-                        SondyIcon(SondyIconName.Check, size = 15.dp, tint = colors.ok)
+                        SondyIcon(SondyIconName.Check, size = 14.dp, tint = colors.ok)
                     }
                     Text(
                         text = when (ord.parsedAction) {
-                            SubscriptionActionType.RENEW -> "续费已完成 · 新周期已入账"
-                            SubscriptionActionType.UPGRADE -> "升级已生效 · 权益与额度已即时提升"
-                            else -> "订阅已开通 · 欢迎体验完整权益"
+                            SubscriptionActionType.RENEW -> "续费成功"
+                            SubscriptionActionType.UPGRADE -> "升级已生效"
+                            else -> "订阅已开通"
                         },
                         style = type.sub.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.ok,
@@ -633,12 +611,12 @@ fun CheckoutScreen(
                     expiryLabel = serverClock.formatDateCn(uiState.subscription?.validUntil ?: uiState.subscription?.periodEnd),
                     priceLabel = MoneyFormatter.formatMinorCny(ord.amountMinor),
                     canRenew = false,
-                    footnoteText = "订单号 ${ord.orderId}",
+                    footnoteText = "单月周期",
                     onRenewClick = {},
                 )
                 SondyButton(
-                    text = "完成并返回",
-                    style = ButtonStyle.ACCENT,
+                    text = "完成",
+                    style = ButtonStyle.PRIMARY,
                     height = 52.dp,
                     onClick = onDone,
                     modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
@@ -657,8 +635,8 @@ fun CheckoutScreen(
         if (session.loadingQuote) {
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(color = colors.accent)
-                    Text("正在从服务端获取实时报价…", style = type.caption, color = colors.ink3)
+                    CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp)
+                    Text("正在确认价格…", style = type.caption, color = colors.ink3)
                 }
             }
             return
@@ -678,100 +656,188 @@ fun CheckoutScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = SondyDimens.PagePad, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = SondyDimens.PagePad, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                SondyBadge(
-                    text = when (session.action) {
-                        SubscriptionActionType.UPGRADE -> "补差价升级"
-                        SubscriptionActionType.RENEW -> "续费 1 个月"
-                        else -> "新购订阅"
-                    },
-                    tone = BadgeTone.ACCENT,
-                )
-                Spacer(Modifier.height(2.dp))
+            // Order Price Header (Grok-clean)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "${session.targetPlan.displayName} 订阅",
+                    text = when (session.action) {
+                        SubscriptionActionType.UPGRADE -> "升级至 ${session.targetPlan.displayName}"
+                        SubscriptionActionType.RENEW -> "续费 ${session.targetPlan.displayName}"
+                        else -> "开通 ${session.targetPlan.displayName}"
+                    },
                     fontFamily = type.serifFamily,
-                    fontSize = 32.sp,
+                    fontSize = 30.sp,
                     color = colors.ink,
                 )
+                val amountMinor = quote?.amountMinor ?: existingOrder?.amountMinor
+                if (amountMinor != null) {
+                    Text(
+                        text = MoneyFormatter.formatMinorCny(amountMinor),
+                        fontFamily = type.serifFamily,
+                        fontSize = 38.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.ink,
+                    )
+                }
+                if (quote != null) {
+                    Text(
+                        text = "${serverClock.formatDateCn(quote.periodStart)} – ${serverClock.formatDateCn(quote.periodEnd)}",
+                        style = type.caption,
+                        color = colors.ink3,
+                    )
+                }
                 if (session.action == SubscriptionActionType.UPGRADE) {
                     Text(
-                        text = "按当前订阅剩余时长折算差价，升级后立即提升额度与自定义模型权限，不延长到期日。",
+                        text = "按当前周期剩余天数折算差价，升级后立即生效，不延长到期日。",
                         style = type.caption,
                         color = colors.ink3,
                     )
                 }
             }
 
-            if (quote != null || existingOrder != null) {
-                val amountMinor = quote?.amountMinor ?: existingOrder!!.amountMinor
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.line),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        KvLine("商品方案", "${session.targetPlan.displayName} · ${session.action.displayLabel}", colors.ink3, colors.ink)
-                        HorizontalDivider(color = colors.line)
-                        KvLine("应付金额", MoneyFormatter.formatMinorCny(amountMinor), colors.ink3, colors.ink)
-                        HorizontalDivider(color = colors.line)
-                        KvLine("核销方式", "兑换凭证（兑换码）", colors.ink3, colors.ink)
-                        if (quote != null) {
-                            HorizontalDivider(color = colors.line)
-                            KvLine("服务周期", "${serverClock.formatDateCn(quote.periodStart)} – ${serverClock.formatDateCn(quote.periodEnd)}", colors.ink3, colors.ink)
-                            HorizontalDivider(color = colors.line)
-                            KvLine("报价有效期", serverClock.formatResetLabel(quote.expiresAt), colors.ink3, colors.ink2)
-                        }
-                        if (existingOrder != null) {
-                            HorizontalDivider(color = colors.line)
-                            KvLine("订单号", existingOrder.orderId, colors.ink3, colors.ink2)
-                            HorizontalDivider(color = colors.line)
-                            KvLine("订单状态", existingOrder.parsedStatus.displayLabel, colors.ink3, colors.ink)
+            // Payment Channel Selector: WeChat Pay, Alipay, Redemption Code
+            if ((quote != null || existingOrder != null) && !orderNeedsPolling && !quoteExpired) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "支付方式",
+                        style = type.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink3,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.line),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            PaymentMethodOption.entries.forEachIndexed { idx, method ->
+                                val selected = selectedMethod == method
+                                val dotColor = when (method) {
+                                    PaymentMethodOption.WECHAT -> Color(0xFF07C160)
+                                    PaymentMethodOption.ALIPAY -> Color(0xFF1677FF)
+                                    PaymentMethodOption.REDEMPTION -> colors.accent
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (method.available) {
+                                                selectedMethod = method
+                                                methodHint = null
+                                            } else {
+                                                methodHint = "${method.label}即将上线，当前可使用兑换码完成支付"
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor.copy(alpha = if (method.available) 0.14f else 0.10f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        when (method) {
+                                            PaymentMethodOption.WECHAT -> Text(
+                                                text = "微",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = dotColor,
+                                            )
+                                            PaymentMethodOption.ALIPAY -> Text(
+                                                text = "支",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = dotColor,
+                                            )
+                                            PaymentMethodOption.REDEMPTION -> SondyIcon(
+                                                SondyIconName.Gift,
+                                                size = 15.dp,
+                                                tint = dotColor,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = method.label,
+                                        style = type.sub.copy(fontWeight = FontWeight.Medium),
+                                        color = if (method.available) colors.ink else colors.ink3,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (!method.available) {
+                                        Text(
+                                            text = "即将支持",
+                                            style = type.caption,
+                                            color = colors.ink4,
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(if (selected) colors.ink else Color.Transparent)
+                                                .border(
+                                                    width = 1.5.dp,
+                                                    color = if (selected) colors.ink else colors.line2,
+                                                    shape = CircleShape,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (selected) {
+                                                SondyIcon(SondyIconName.Check, size = 12.dp, tint = colors.paper)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (idx < PaymentMethodOption.entries.lastIndex) {
+                                    HorizontalDivider(color = colors.line, modifier = Modifier.padding(horizontal = 16.dp))
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            // Inline Redemption Code Input Card (available whenever order/quote is payable)
-            if ((quote != null || existingOrder != null) && !orderNeedsPolling && !quoteExpired) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.line2),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    if (methodHint != null) {
+                        Text(
+                            text = methodHint!!,
+                            style = type.caption,
+                            color = colors.ink3,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+
+                // Redemption Code Input (shown when Redemption is chosen)
+                if (selectedMethod == PaymentMethodOption.REDEMPTION) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("输入兑换凭证", style = type.head.copy(fontSize = 15.sp), color = colors.ink)
-                            TextButton(
-                                onClick = {
-                                    val pasted = clipboard.getText()?.text.orEmpty()
-                                        .uppercase()
-                                        .filter { it.isLetterOrDigit() || it == '-' }
-                                    if (pasted.isNotEmpty()) redemptionCode = pasted
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text("粘贴兑换码", fontSize = 12.5.sp, color = colors.accent, fontWeight = FontWeight.SemiBold)
-                            }
+                            Text("输入兑换码", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
+                            Text(
+                                text = "粘贴",
+                                style = type.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.accent,
+                                modifier = Modifier
+                                    .clickable {
+                                        val pasted = clipboard.getText()?.text.orEmpty()
+                                            .uppercase()
+                                            .filter { it.isLetterOrDigit() || it == '-' }
+                                        if (pasted.isNotEmpty()) redemptionCode = pasted
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
                         }
                         OutlinedTextField(
                             value = redemptionCode,
                             onValueChange = { raw ->
                                 redemptionCode = raw.uppercase().filter { it.isLetterOrDigit() || it == '-' }
                             },
-                            placeholder = { Text("例如：SONDY-XXXX-XXXX", style = type.mono, color = colors.ink4) },
+                            placeholder = { Text("SONDY-XXXX-XXXX", style = type.mono, color = colors.ink4) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             textStyle = type.mono.copy(
@@ -782,11 +848,20 @@ fun CheckoutScreen(
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text(
-                            text = "提交后将按当前订单由服务端原子核销并即时履约；重复点击不会重复扣减同一兑换码。",
-                            style = type.caption,
-                            color = colors.ink3,
-                        )
+                    }
+                }
+            }
+
+            if (existingOrder != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.paper2,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                        KvLine("订单号", existingOrder.orderId, colors.ink3, colors.ink2)
+                        HorizontalDivider(color = colors.line)
+                        KvLine("订单状态", existingOrder.parsedStatus.displayLabel, colors.ink3, colors.ink)
                     }
                 }
             }
@@ -804,21 +879,21 @@ fun CheckoutScreen(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
 
             if ((quote == null && existingOrder == null) || quoteExpired || session.quoteNeedsRefresh) {
                 SondyButton(
-                    text = "重新获取最新报价",
+                    text = "重新确认价格",
                     icon = SondyIconName.Refresh,
-                    style = ButtonStyle.ACCENT,
+                    style = ButtonStyle.PRIMARY,
                     height = 52.dp,
                     onClick = onRetryQuote,
                     modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
                 )
             } else if (orderNeedsPolling) {
                 SondyButton(
-                    text = if (session.refreshingOrder) "正在查询…" else "刷新订单状态",
-                    style = ButtonStyle.ACCENT,
+                    text = if (session.refreshingOrder) "正在查询…" else "刷新状态",
+                    style = ButtonStyle.PRIMARY,
                     loading = session.refreshingOrder,
                     height = 52.dp,
                     onClick = {
@@ -830,11 +905,10 @@ fun CheckoutScreen(
                 )
             } else {
                 SondyButton(
-                    text = if (session.submittingPayment) "正在核销兑换码…" else "验证兑换码并完成支付",
-                    icon = SondyIconName.Check,
-                    style = ButtonStyle.ACCENT,
+                    text = if (session.submittingPayment) "正在确认支付…" else "立即支付",
+                    style = ButtonStyle.PRIMARY,
                     loading = session.submittingPayment,
-                    enabled = redemptionCode.trim().length >= 8,
+                    enabled = selectedMethod == PaymentMethodOption.REDEMPTION && redemptionCode.trim().length >= 8,
                     height = 52.dp,
                     onClick = {
                         onSubmitRedemption(redemptionCode) { ord ->
@@ -1033,7 +1107,7 @@ fun RedeemEntryScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(colors.paper)) {
         SondyTopBar(
-            title = "兑换凭证",
+            title = "兑换码",
             onBack = onBack,
             trailing = {
                 IconButton(onClick = onRefresh) {
@@ -1044,40 +1118,19 @@ fun RedeemEntryScreen(
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = SondyDimens.PagePad, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             item {
                 Text(
-                    text = "现阶段订阅开通、续费与补差价升级统一使用兑换凭证核销。请选择对应的订阅动作，或直接继续完成下方待支付订单。",
+                    text = "选择对应订阅方案或继续未支付订单，在支付页输入兑换码即可完成。",
                     style = type.sub,
                     color = colors.ink2,
                 )
             }
 
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.line),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(15.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("当前订阅档位", style = type.caption, color = colors.ink3)
-                        SondyBadge(
-                            text = uiState.subscription?.parsedPlan?.displayName ?: "Free",
-                            tone = BadgeTone.ACCENT,
-                        )
-                    }
-                }
-            }
-
             if (pendingOrders.isNotEmpty()) {
                 item {
-                    Text("待核销订单", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
+                    Text("待支付订单", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
                 }
                 items(pendingOrders, key = { it.orderId }) { ord ->
                     Surface(
@@ -1087,7 +1140,7 @@ fun RedeemEntryScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(15.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
@@ -1102,19 +1155,17 @@ fun RedeemEntryScreen(
                                         color = colors.ink,
                                     )
                                     Text(
-                                        "${MoneyFormatter.formatMinorCny(ord.amountMinor)} · ${ord.orderId}",
+                                        MoneyFormatter.formatMinorCny(ord.amountMinor),
                                         style = type.caption,
                                         color = colors.ink3,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 SondyBadge("待支付", BadgeTone.OCHRE)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SondyButton(
-                                    text = "输入兑换码核销",
-                                    style = ButtonStyle.ACCENT,
+                                    text = "去支付",
+                                    style = ButtonStyle.PRIMARY,
                                     height = 36.dp,
                                     onClick = { onOpenOrderCheckout(ord) },
                                 )
@@ -1134,44 +1185,47 @@ fun RedeemEntryScreen(
                 item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = colors.paper2,
+                        color = colors.surface,
                         border = BorderStroke(1.dp, colors.line),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "当前云端暂未开启商业购买（commerceEnabled = false），开启后此处将实时显示你可兑换开通、续费或升级的全部方案。",
-                                style = type.caption.copy(lineHeight = 18.sp),
+                                text = "兑换功能暂未开放，请稍后再试。",
+                                style = type.sub,
                                 color = colors.ink2,
+                                modifier = Modifier.weight(1f),
                             )
-                            SondyButton(
-                                text = "刷新云端状态",
-                                icon = SondyIconName.Refresh,
-                                style = ButtonStyle.GHOST,
-                                height = 38.dp,
-                                onClick = onRefresh,
-                            )
+                            IconButton(onClick = onRefresh) {
+                                SondyIcon(SondyIconName.Refresh, size = 16.dp, tint = colors.ink3)
+                            }
                         }
                     }
                 }
             } else if (offers.isNotEmpty()) {
                 item {
-                    Text("选择要核销的订阅方案", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
-                }
-                items(offers, key = { "redeem_${it.action}_${it.plan}" }) { offer ->
-                    PlanOfferTierCard(
-                        offer = offer,
-                        onClick = { onStartCheckout(offer.parsedAction, offer.parsedPlan) },
-                    )
+                    Column {
+                        Text("可用方案", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
+                        Spacer(Modifier.height(6.dp))
+                        HorizontalDivider(color = colors.line)
+                        offers.forEach { offer ->
+                            SondyRow(
+                                title = "${offer.parsedPlan.displayName} · ${offer.parsedAction.displayLabel}",
+                                value = MoneyFormatter.formatMonthlyCny(offer.monthlyPriceMinor),
+                                onClick = { onStartCheckout(offer.parsedAction, offer.parsedPlan) },
+                            )
+                        }
+                    }
                 }
             } else {
                 item {
                     SondyButton(
-                        text = "前往订阅中心查看",
-                        style = ButtonStyle.ACCENT,
+                        text = "前往订阅页",
+                        style = ButtonStyle.PRIMARY,
                         onClick = onOpenSubscription,
                         modifier = Modifier.fillMaxWidth(),
                     )

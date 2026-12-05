@@ -9,10 +9,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,6 +28,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -147,40 +154,72 @@ fun SondyAppRoot(
 
             SondySplashOverlay(visible = showSplash)
 
-            // Mandatory update dialog when Cloud reports updateRequired == true
-            val mandatoryRelease = uiState.latestRelease?.takeIf { it.updateRequired && it.release != null }?.release
-            if (!showSplash && mandatoryRelease != null) {
+            // Unseen Announcement Modal Dialog: non-dismissible scrim + 3s button lock
+            val unseenAnnouncement = uiState.pendingPopupAnnouncement
+            if (!showSplash && uiState.isSignedIn && unseenAnnouncement != null) {
+                AnnouncementBlockingModal(
+                    announcement = unseenAnnouncement,
+                    dateLabel = viewModel.serverClock.formatDateCn(unseenAnnouncement.startAt),
+                    onConfirmRead = { viewModel.markAnnouncementSeen(unseenAnnouncement.id) },
+                )
+            }
+
+            // Automatic GitHub Releases Update Dialog (shown once per launch when newer version exists)
+            val availableUpdate = uiState.availableUpdate
+            if (!showSplash && unseenAnnouncement == null && availableUpdate != null && availableUpdate.hasUpdate && !uiState.updateDialogDismissed) {
                 val dialogColors = SondyTheme.colors
                 val dialogType = SondyTheme.typography
                 AlertDialog(
-                    onDismissRequest = { /* Mandatory update cannot be dismissed */ },
+                    onDismissRequest = { viewModel.dismissUpdateDialog() },
                     containerColor = dialogColors.surface2,
                     title = {
                         Text(
-                            text = "需要更新到 ${mandatoryRelease.versionName}",
+                            text = "发现新版本 v${availableUpdate.versionName}",
                             fontFamily = dialogType.serifFamily,
                             fontSize = 21.sp,
                             color = dialogColors.ink,
                         )
                     },
                     text = {
-                        Text(
-                            text = mandatoryRelease.releaseNotes.joinToString("\n")
-                                .ifBlank { "当前版本已不再受支持，请通过 GitHub Releases 下载并安装最新版本。" },
-                            style = dialogType.sub,
-                            color = dialogColors.ink2,
-                        )
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 280.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (availableUpdate.releaseNotes.isEmpty()) {
+                                Text(
+                                    text = "新版本已发布，前往下载并安装更新。",
+                                    style = dialogType.sub,
+                                    color = dialogColors.ink2,
+                                )
+                            } else {
+                                availableUpdate.releaseNotes.forEach { note ->
+                                    Text(
+                                        text = "• $note",
+                                        style = dialogType.sub,
+                                        color = dialogColors.ink2,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                            Text("稍后再说", color = dialogColors.ink3)
+                        }
                     },
                     confirmButton = {
                         TextButton(
                             onClick = {
-                                val url = mandatoryRelease.downloadUrl
+                                val url = availableUpdate.downloadUrl
+                                viewModel.dismissUpdateDialog()
                                 if (url.startsWith("https://")) {
                                     openCustomTab(url)
                                 }
                             },
                         ) {
-                            Text("前往下载", color = dialogColors.accent, fontWeight = FontWeight.SemiBold)
+                            Text("立即下载", color = dialogColors.accent, fontWeight = FontWeight.SemiBold)
                         }
                     },
                 )
@@ -774,6 +813,102 @@ private fun SignedInScaffold(
                 },
                 onCreateClick = { navController.navigate(SondyRoutes.IMPORT) },
             )
+        }
+    }
+}
+
+/**
+ * Unseen Announcement Modal Dialog:
+ * - Shown once per announcement ID.
+ * - Background tap and back-press dismissal are disabled.
+ * - Primary confirm button is locked for 3 seconds to prevent accidental instant skipping.
+ */
+@Composable
+private fun AnnouncementBlockingModal(
+    announcement: sondy.fasite.bluebridge.network.dto.AnnouncementDto,
+    dateLabel: String,
+    onConfirmRead: () -> Unit,
+) {
+    val colors = SondyTheme.colors
+    val type = SondyTheme.typography
+    var remainingSeconds by remember(announcement.id) { mutableIntStateOf(3) }
+
+    LaunchedEffect(announcement.id) {
+        remainingSeconds = 3
+        while (remainingSeconds > 0) {
+            delay(1000L)
+            remainingSeconds--
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { /* Intentionally blocked until 3-second countdown completes */ },
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = colors.surface2,
+            border = BorderStroke(1.dp, colors.line2),
+            shadowElevation = 16.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SondyBadge(text = "公告", tone = BadgeTone.ACCENT)
+                    if (dateLabel.isNotBlank() && dateLabel != "—") {
+                        Text(text = dateLabel, style = type.caption, color = colors.ink3)
+                    }
+                }
+
+                Text(
+                    text = announcement.title,
+                    fontFamily = type.serifFamily,
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.ink,
+                )
+
+                HorizontalDivider(color = colors.line)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = announcement.body,
+                        style = type.body.copy(fontSize = 14.5.sp, lineHeight = 23.sp),
+                        color = colors.ink2,
+                    )
+                }
+
+                Spacer(Modifier.height(2.dp))
+
+                val unlocked = remainingSeconds == 0
+                SondyButton(
+                    text = if (unlocked) "我知道了" else "我知道了 (${remainingSeconds}s)",
+                    style = if (unlocked) ButtonStyle.PRIMARY else ButtonStyle.SOFT,
+                    enabled = unlocked,
+                    height = 48.dp,
+                    onClick = onConfirmRead,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }

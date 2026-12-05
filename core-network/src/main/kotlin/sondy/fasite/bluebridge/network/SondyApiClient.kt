@@ -481,7 +481,7 @@ class SondyApiClient(
                 httpStatus = 0,
                 code = ApiErrorCode.UNKNOWN,
                 rawCode = "PARSE_ERROR",
-                message = "服务端数据解析失败",
+                message = "数据加载失败，请稍后重试",
                 cause = e,
             )
         }
@@ -507,7 +507,7 @@ class SondyApiClient(
             httpStatus = httpCode,
             code = ApiErrorCode.UNKNOWN,
             rawCode = "HTTP_$httpCode",
-            message = "服务端返回异常 ($httpCode)",
+            message = "服务暂时不可用，请稍后重试",
             details = JsonObject(emptyMap()),
         )
     }

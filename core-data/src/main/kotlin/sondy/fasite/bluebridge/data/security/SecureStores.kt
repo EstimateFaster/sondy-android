@@ -11,6 +11,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import sondy.fasite.bluebridge.network.StoredTokens
 import sondy.fasite.bluebridge.network.TokenStore
+import sondy.fasite.bluebridge.network.dto.QuotaDto
+import sondy.fasite.bluebridge.network.dto.SubscriptionDto
 import sondy.fasite.bluebridge.network.dto.UserDto
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -129,6 +131,8 @@ class SecureSessionStore(
         prefs.edit()
             .remove(KEY_TOKENS)
             .remove(KEY_USER)
+            .remove(KEY_SUBSCRIPTION)
+            .remove(KEY_QUOTA)
             .remove(KEY_PENDING_OAUTH)
             .apply()
     }
@@ -142,6 +146,28 @@ class SecureSessionStore(
         val raw = prefs.getString(KEY_USER, null) ?: return@withContext null
         val plain = crypto.decrypt(raw) ?: return@withContext null
         runCatching { json.decodeFromString(UserDto.serializer(), plain) }.getOrNull()
+    }
+
+    suspend fun saveCachedSubscription(subscription: SubscriptionDto) = withContext(Dispatchers.IO) {
+        val encrypted = crypto.encrypt(json.encodeToString(subscription))
+        prefs.edit().putString(KEY_SUBSCRIPTION, encrypted).apply()
+    }
+
+    suspend fun readCachedSubscription(): SubscriptionDto? = withContext(Dispatchers.IO) {
+        val raw = prefs.getString(KEY_SUBSCRIPTION, null) ?: return@withContext null
+        val plain = crypto.decrypt(raw) ?: return@withContext null
+        runCatching { json.decodeFromString(SubscriptionDto.serializer(), plain) }.getOrNull()
+    }
+
+    suspend fun saveCachedQuota(quota: QuotaDto) = withContext(Dispatchers.IO) {
+        val encrypted = crypto.encrypt(json.encodeToString(quota))
+        prefs.edit().putString(KEY_QUOTA, encrypted).apply()
+    }
+
+    suspend fun readCachedQuota(): QuotaDto? = withContext(Dispatchers.IO) {
+        val raw = prefs.getString(KEY_QUOTA, null) ?: return@withContext null
+        val plain = crypto.decrypt(raw) ?: return@withContext null
+        runCatching { json.decodeFromString(QuotaDto.serializer(), plain) }.getOrNull()
     }
 
     suspend fun savePendingOAuth(state: PendingOAuthState) = withContext(Dispatchers.IO) {
@@ -163,6 +189,8 @@ class SecureSessionStore(
         private const val PREFS_NAME = "sondy_secure_session_v1"
         private const val KEY_TOKENS = "enc_tokens"
         private const val KEY_USER = "enc_user"
+        private const val KEY_SUBSCRIPTION = "enc_subscription"
+        private const val KEY_QUOTA = "enc_quota"
         private const val KEY_PENDING_OAUTH = "enc_pending_oauth"
     }
 }

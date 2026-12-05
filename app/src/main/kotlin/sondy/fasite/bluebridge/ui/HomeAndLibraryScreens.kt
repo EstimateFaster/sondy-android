@@ -190,7 +190,7 @@ fun HomeScreen(
         if (uiState.appConfig?.maintenance?.global == true || maintNote.isNotBlank()) {
             item {
                 SondyOfflineBanner(
-                    text = maintNote.ifBlank { "服务端正在维护中，本地书库与已生成音频仍可正常收听" },
+                    text = maintNote.ifBlank { "服务正在维护中，本地书库与已生成音频仍可正常收听" },
                 )
             }
         }

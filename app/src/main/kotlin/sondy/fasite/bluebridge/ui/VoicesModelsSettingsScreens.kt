@@ -101,7 +101,7 @@ fun VoicesScreen(
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 SondyEmptyState(
                     title = "暂无已启用的音色",
-                    body = "服务端音色目录当前为空，配置启用音色后会自动同步显示。",
+                    body = "当前暂无可用音色，请稍后刷新重试。",
                     icon = SondyIconName.Mic,
                 ) {
                     SondyButton(text = "刷新目录", style = ButtonStyle.GHOST, onClick = onRefresh)
@@ -614,7 +614,7 @@ private fun ModelProfileEditorSheet(
             } else {
                 Text("适配器", style = type.caption, color = colors.ink3)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("fish" to "Fish Audio", "openai" to "OpenAI TTS", "custom" to "自定义 HTTP").forEach { (id, lbl) ->
+                    listOf("fish" to "Fish Audio", "openai" to "OpenAI TTS", "custom" to "自定义接口").forEach { (id, lbl) ->
                         val active = adapter == id
                         Surface(
                             onClick = { adapter = id },
@@ -630,7 +630,7 @@ private fun ModelProfileEditorSheet(
             OutlinedTextField(
                 value = apiKey,
                 onValueChange = { apiKey = it },
-                label = { Text("密钥（保存在本机 Keystore）") },
+                label = { Text("API 密钥（仅加密保存在本机）") },
                 placeholder = { Text(if (existing?.hasApiKey == true) "已安全保存，留空则不修改" else "sk-…") },
                 singleLine = true,
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -723,7 +723,7 @@ fun SettingsScreen(
     onSetTheme: (ThemeMode) -> Unit,
     onClearCache: () -> Unit,
     onDeleteAllBooks: () -> Unit,
-    onCheckUpdates: ((LatestReleaseResponseDto?, String?) -> Unit) -> Unit,
+    onCheckUpdates: ((sondy.fasite.bluebridge.network.AppUpdateInfo?, String?) -> Unit) -> Unit,
     onOpenDownloadUrl: (String) -> Unit,
     onOpenRedeem: () -> Unit,
     onOpenAbout: () -> Unit = {},
@@ -734,7 +734,7 @@ fun SettingsScreen(
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     var checkingUpdate by remember { mutableStateOf(false) }
-    var updateResult by remember { mutableStateOf<Pair<LatestReleaseResponseDto?, String?>?>(null) }
+    var updateResult by remember { mutableStateOf<Pair<sondy.fasite.bluebridge.network.AppUpdateInfo?, String?>?>(null) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
@@ -862,7 +862,7 @@ fun SettingsScreen(
                         value = uiState.user?.let { "@${it.githubLogin}" } ?: "—",
                         showChevron = false,
                     )
-                    SondyRow(title = "兑换凭证", icon = SondyIconName.Gift, onClick = onOpenRedeem)
+                    SondyRow(title = "兑换码", icon = SondyIconName.Gift, onClick = onOpenRedeem)
                     SondyRow(title = "退出登录", icon = SondyIconName.User, danger = true, onClick = { showLogoutConfirm = true })
                 }
             }
@@ -870,9 +870,8 @@ fun SettingsScreen(
     }
 
     if (updateResult != null) {
-        val (relResp, err) = updateResult!!
-        val rel = relResp?.release
-        val hasNewer = rel != null && rel.versionCode > BuildConfig.VERSION_CODE
+        val (updateInfo, err) = updateResult!!
+        val hasNewer = updateInfo != null && updateInfo.hasUpdate
         AlertDialog(
             onDismissRequest = { updateResult = null },
             containerColor = colors.surface2,
@@ -880,7 +879,7 @@ fun SettingsScreen(
                 Text(
                     text = when {
                         err != null -> "检查更新失败"
-                        hasNewer -> "发现新版本 ${rel!!.versionName}"
+                        hasNewer -> "发现新版本 v${updateInfo!!.versionName}"
                         else -> "已是最新版本"
                     },
                     fontFamily = type.serifFamily,
@@ -892,25 +891,26 @@ fun SettingsScreen(
                 Text(
                     text = when {
                         err != null -> err
-                        hasNewer -> rel!!.releaseNotes.joinToString("\n").ifBlank { "可通过 GitHub Releases 下载并安装更新。" }
-                        else -> "当前版本 ${BuildConfig.VERSION_NAME} 已是最新。"
+                        hasNewer -> updateInfo!!.releaseNotes.joinToString("\n") { "• $it" }
+                            .ifBlank { "新版本已发布，前往下载并安装更新。" }
+                        else -> "当前版本 v${BuildConfig.VERSION_NAME} 已是最新。"
                     },
                     style = type.sub,
                     color = colors.ink2,
                 )
             },
             dismissButton = if (hasNewer) {
-                { TextButton(onClick = { updateResult = null }) { Text("稍后", color = colors.ink2) } }
+                { TextButton(onClick = { updateResult = null }) { Text("稍后再说", color = colors.ink2) } }
             } else null,
             confirmButton = {
                 TextButton(onClick = {
-                    val url = rel?.downloadUrl
+                    val url = updateInfo?.downloadUrl
                     updateResult = null
                     if (hasNewer && !url.isNullOrBlank() && url.startsWith("https://")) {
                         onOpenDownloadUrl(url)
                     }
                 }) {
-                    Text(if (hasNewer) "前往下载" else "好的", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                    Text(if (hasNewer) "立即下载" else "好的", color = colors.accent, fontWeight = FontWeight.SemiBold)
                 }
             },
         )

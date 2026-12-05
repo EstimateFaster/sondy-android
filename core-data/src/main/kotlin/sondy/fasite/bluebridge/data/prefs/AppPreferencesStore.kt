@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -39,6 +40,7 @@ data class AppPreferences(
     val libraryViewMode: LibraryViewMode = LibraryViewMode.GRID,
     val playbackSpeed: Float = 1.0f,
     val lastSyncEpochMs: Long = 0L,
+    val seenAnnouncementIds: Set<String> = emptySet(),
 )
 
 class AppPreferencesStore(private val context: Context) {
@@ -49,6 +51,7 @@ class AppPreferencesStore(private val context: Context) {
             libraryViewMode = LibraryViewMode.fromRaw(prefs[KEY_LIBRARY_VIEW]),
             playbackSpeed = prefs[KEY_SPEED] ?: 1.0f,
             lastSyncEpochMs = prefs[KEY_LAST_SYNC] ?: 0L,
+            seenAnnouncementIds = prefs[KEY_SEEN_ANNOUNCEMENTS] ?: emptySet(),
         )
     }
 
@@ -68,10 +71,19 @@ class AppPreferencesStore(private val context: Context) {
         context.sondyPrefsDataStore.edit { it[KEY_LAST_SYNC] = epochMs }
     }
 
+    suspend fun markAnnouncementSeen(announcementId: String) {
+        if (announcementId.isBlank()) return
+        context.sondyPrefsDataStore.edit { prefs ->
+            val current = prefs[KEY_SEEN_ANNOUNCEMENTS] ?: emptySet()
+            prefs[KEY_SEEN_ANNOUNCEMENTS] = current + announcementId
+        }
+    }
+
     companion object {
         private val KEY_THEME = stringPreferencesKey("theme_mode")
         private val KEY_LIBRARY_VIEW = stringPreferencesKey("library_view_mode")
         private val KEY_SPEED = floatPreferencesKey("playback_speed")
         private val KEY_LAST_SYNC = longPreferencesKey("last_sync_epoch_ms")
+        private val KEY_SEEN_ANNOUNCEMENTS = stringSetPreferencesKey("seen_announcement_ids")
     }
 }

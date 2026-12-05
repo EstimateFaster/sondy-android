@@ -80,7 +80,8 @@ data class SondyUiState(
     val user: UserDto? = null,
     val meta: MetaDto? = null,
     val appConfig: AppConfigDto? = null,
-    val latestRelease: LatestReleaseResponseDto? = null,
+    val availableUpdate: AppUpdateInfo? = null,
+    val updateDialogDismissed: Boolean = false,
     val announcements: List<AnnouncementDto> = emptyList(),
     val subscription: SubscriptionDto? = null,
     val plans: List<PlanOfferDto> = emptyList(),
@@ -134,6 +135,16 @@ data class SondyUiState(
 
     val lowQuotaWindows: List<QuotaWindowDto>
         get() = quota?.windows?.filter { !it.blocked && it.remainingIntPercent in 1..20 }.orEmpty()
+
+    val pendingPopupAnnouncement: AnnouncementDto?
+        get() {
+            val currentPlan = subscription?.parsedPlan ?: PlanId.FREE
+            return announcements.firstOrNull { ann ->
+                ann.id.isNotBlank() &&
+                    ann.id !in prefs.seenAnnouncementIds &&
+                    (ann.appliesToAll() || ann.targetPlanIds().isEmpty() || currentPlan in ann.targetPlanIds())
+            }
+        }
 }
 
 class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
@@ -188,6 +199,8 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         viewModelScope.launch {
             val tokens = app.sessionStore.readTokens()
             val cachedUser = app.sessionStore.readCachedUser()
+            val cachedSubscription = app.sessionStore.readCachedSubscription()
+            val cachedQuota = app.sessionStore.readCachedQuota()
             if (appLinkExchangeInFlight) {
                 return@launch
             }
@@ -197,6 +210,8 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                         isBooting = false,
                         isSignedIn = true,
                         user = cachedUser,
+                        subscription = cachedSubscription,
+                        quota = cachedQuota,
                         accountBanned = cachedUser.parsedStatus == UserStatus.BANNED,
                     )
                 }
@@ -206,6 +221,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 _uiState.update { it.copy(isBooting = false, isSignedIn = false) }
                 refreshPublicRemoteData()
             }
+            checkForUpdatesOnLaunch()
         }
     }
 
@@ -497,11 +513,12 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                     isSignedIn = false,
                     meta = it.meta,
                     appConfig = it.appConfig,
-                    latestRelease = it.latestRelease,
+                    availableUpdate = it.availableUpdate,
+                    updateDialogDismissed = it.updateDialogDismissed,
                     voices = it.voices,
                     prefs = it.prefs,
                     toastMessage = if (res is ApiResult.Failure && res.isNetworkError) {
-                        "已退出本机登录（离线状态无法确认远端撤销）"
+                        "已退出本机登录，本地作品已保留"
                     } else {
                         "已退出登录，本地作品已保留"
                     },
@@ -516,7 +533,6 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         viewModelScope.launch {
             val metaRes = app.apiClient.getMeta()
             val cfgRes = app.apiClient.getAppConfig(BuildConfig.VERSION_CODE)
-            val relRes = app.apiClient.getLatestRelease(BuildConfig.VERSION_CODE)
             val voicesRes = app.apiClient.getVoices(limit = 100)
 
             val networkDown = listOf(metaRes, cfgRes).all { it is ApiResult.Failure && it.isNetworkError }
@@ -526,7 +542,6 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                     isOffline = networkDown,
                     meta = (metaRes as? ApiResult.Success)?.data ?: st.meta,
                     appConfig = (cfgRes as? ApiResult.Success)?.data ?: st.appConfig,
-                    latestRelease = (relRes as? ApiResult.Success)?.data ?: st.latestRelease,
                     voices = voicesSuccess?.data?.items?.filter { it.enabled }
                         ?.sortedBy { it.sortOrder } ?: st.voices,
                     voicesNextCursor = if (voicesSuccess != null) voicesSuccess.data.nextCursor else st.voicesNextCursor,
@@ -586,9 +601,14 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
             if (meRes is ApiResult.Success) {
                 app.sessionStore.saveCachedUser(meRes.data)
             }
-
-            if (subRes is ApiResult.Success && !subRes.data.entitlements.canUseCustomModels) {
-                fallbackCustomModelsToBuiltin(_uiState.value.activeOwnerId)
+            if (subRes is ApiResult.Success) {
+                app.sessionStore.saveCachedSubscription(subRes.data)
+                if (!subRes.data.entitlements.canUseCustomModels) {
+                    fallbackCustomModelsToBuiltin(_uiState.value.activeOwnerId)
+                }
+            }
+            if (quotaRes is ApiResult.Success) {
+                app.sessionStore.saveCachedQuota(quotaRes.data)
             }
 
             val isOfflineNow = listOf(meRes, subRes, quotaRes).all { it is ApiResult.Failure && it.isNetworkError }
@@ -623,15 +643,49 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         }
     }
 
-    fun checkForUpdates(onResult: (LatestReleaseResponseDto?, String?) -> Unit) {
+    private fun checkForUpdatesOnLaunch() {
         viewModelScope.launch {
-            when (val res = app.apiClient.getLatestRelease(BuildConfig.VERSION_CODE)) {
-                is ApiResult.Success -> {
-                    _uiState.update { it.copy(latestRelease = res.data) }
-                    onResult(res.data, null)
+            when (val res = app.releaseChecker.checkForUpdate(BuildConfig.VERSION_NAME)) {
+                is UpdateCheckResult.Success -> {
+                    val info = res.info
+                    if (info != null && info.hasUpdate) {
+                        _uiState.update {
+                            it.copy(
+                                availableUpdate = info,
+                                updateDialogDismissed = false,
+                            )
+                        }
+                    }
                 }
-                is ApiResult.Failure -> onResult(null, res.userFacingMessage())
+                is UpdateCheckResult.Failure -> {
+                    // Silent on automatic launch check
+                }
             }
+        }
+    }
+
+    fun checkForUpdates(onResult: (AppUpdateInfo?, String?) -> Unit) {
+        viewModelScope.launch {
+            when (val res = app.releaseChecker.checkForUpdate(BuildConfig.VERSION_NAME)) {
+                is UpdateCheckResult.Success -> {
+                    val info = res.info
+                    if (info != null && info.hasUpdate) {
+                        _uiState.update { it.copy(availableUpdate = info) }
+                    }
+                    onResult(info, null)
+                }
+                is UpdateCheckResult.Failure -> onResult(null, res.message)
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update { it.copy(updateDialogDismissed = true) }
+    }
+
+    fun markAnnouncementSeen(announcementId: String) {
+        viewModelScope.launch {
+            app.prefsStore.markAnnouncementSeen(announcementId)
         }
     }
 
@@ -699,7 +753,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
     fun submitRedemptionPayment(redemptionCode: String, onCompleted: (OrderDto) -> Unit) {
         val cleanCode = redemptionCode.trim()
         if (cleanCode.length < 8) {
-            _uiState.update { it.copy(checkout = it.checkout?.copy(errorMessage = "请输入完整兑换凭证（至少 8 位）")) }
+            _uiState.update { it.copy(checkout = it.checkout?.copy(errorMessage = "请输入完整的兑换码（至少 8 位）")) }
             return
         }
         viewModelScope.launch {
@@ -765,7 +819,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                                     it.copy(
                                         checkout = it.checkout?.copy(
                                             submittingPayment = false,
-                                            errorMessage = "支付状态待确认，请点击「刷新订单状态」或在订单记录中查看原订单，切勿重复提交",
+                                            errorMessage = "支付结果确认中，请点击下方「刷新状态」或在订单记录中查看，请勿重复支付",
                                         ),
                                     )
                                 }
@@ -839,7 +893,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                     }
                     if (updated.parsedStatus == AppOrderStatus.COMPLETED) {
                         refreshAllRemoteData()
-                        showToast("订单已履约完成")
+                        showToast("订单已完成")
                     } else {
                         showToast("当前状态：${updated.parsedStatus.displayLabel}")
                     }
@@ -874,7 +928,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                             }
                             if (latest.parsedStatus == AppOrderStatus.FULFILLMENT_ERROR) {
                                 _uiState.update {
-                                    it.copy(checkout = it.checkout?.copy(errorMessage = "订单履约异常（${latest.fulfillmentErrorCode ?: "未知"}），请联系支持核实"))
+                                    it.copy(checkout = it.checkout?.copy(errorMessage = "权益开通遇到异常，请稍后在订单记录中刷新或联系支持处理"))
                                 }
                                 return
                             }
@@ -882,12 +936,12 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                     }
                 }
                 _uiState.update {
-                    it.copy(checkout = it.checkout?.copy(errorMessage = "支付已确认，正在履约中，可点击下方「刷新订单状态」确认最新进度"))
+                    it.copy(checkout = it.checkout?.copy(errorMessage = "支付已确认，权益开通中，可点击下方「刷新状态」查看最新进度"))
                 }
             }
             AppOrderStatus.FULFILLMENT_ERROR -> {
                 _uiState.update {
-                    it.copy(checkout = it.checkout?.copy(errorMessage = "订单履约异常（${order.fulfillmentErrorCode ?: "未知"}），请联系支持核实"))
+                    it.copy(checkout = it.checkout?.copy(errorMessage = "权益开通遇到异常，请稍后在订单记录中刷新或联系支持处理"))
                 }
             }
             else -> {
