@@ -108,8 +108,8 @@ object AppLinkCallbackParser {
         return rawQuery.split('&').mapNotNull { pair ->
             val idx = pair.indexOf('=')
             if (idx <= 0) return@mapNotNull null
-            val key = URLDecoder.decode(pair.substring(0, idx), Charsets.UTF_8)
-            val value = URLDecoder.decode(pair.substring(idx + 1), Charsets.UTF_8)
+            val key = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+            val value = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
             key to value
         }.toMap()
     }
