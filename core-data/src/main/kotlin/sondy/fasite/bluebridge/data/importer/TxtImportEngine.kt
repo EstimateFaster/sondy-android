@@ -1,0 +1,374 @@
+package sondy.fasite.bluebridge.data.importer
+
+import sondy.fasite.bluebridge.data.storage.LocalStorageManager
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
+import java.util.UUID
+
+enum class TxtCharsetOption(val displayName: String, val charsetName: String) {
+    AUTO("自动识别", "AUTO"),
+    UTF_8("UTF-8", "UTF-8"),
+    GB18030("GB18030 / GBK", "GB18030"),
+    UTF_16LE("UTF-16 LE", "UTF-16LE"),
+    UTF_16BE("UTF-16 BE", "UTF-16BE"),
+}
+
+data class ParsedChapter(
+    val orderIndex: Int,
+    val title: String,
+    val startCharOffset: Long,
+    val endCharOffset: Long,
+    val charCount: Int,
+)
+
+data class ImportedTxtResult(
+    val bookId: String,
+    val suggestedTitle: String,
+    val sourcePath: String,
+    val sourceSha256: String,
+    val detectedCharset: String,
+    val totalChars: Int,
+    val chapters: List<ParsedChapter>,
+    val needsManualSplitHint: Boolean,
+)
+
+class TxtImportException(message: String, val isEncodingFailure: Boolean = false) : IOException(message)
+
+/**
+ * Streaming TXT importer & chapter recognizer.
+ * - Detects UTF-8 BOM, UTF-16 LE/BE BOM, strict UTF-8, and GB18030/GBK
+ * - Rejects empty or binary/corrupt files cleanly
+ * - Never loads huge novels into Compose UI state; stores normalized text in private app storage
+ * - Preserves novel ordering, handles duplicate chapter headings, ultra-long paragraphs, and no-heading novels
+ */
+object TxtImportEngine {
+
+    private val CHAPTER_HEADING_REGEX = Regex(
+        """^\s*(?:第\s*[零一二三四五六七八九十百千万两0-9]+\s*[章节回卷部篇集].*|(?:chapter|CHAPTER)\s+\d+.*|[0-9]{1,3}\s*[.、]\s*\S.*)$""",
+    )
+
+    private const val MAX_HEADING_LENGTH = 44
+    private const val DEFAULT_CHUNK_CHARS = 2600
+    private const val MAX_FILE_BYTES = 64L * 1024L * 1024L // 64 MB safety guard
+
+    fun detectCharset(sampleBytes: ByteArray): Charset {
+        if (sampleBytes.size >= 3 &&
+            sampleBytes[0] == 0xEF.toByte() &&
+            sampleBytes[1] == 0xBB.toByte() &&
+            sampleBytes[2] == 0xBF.toByte()
+        ) {
+            return Charsets.UTF_8
+        }
+        if (sampleBytes.size >= 2 &&
+            sampleBytes[0] == 0xFF.toByte() &&
+            sampleBytes[1] == 0xFE.toByte()
+        ) {
+            return Charsets.UTF_16LE
+        }
+        if (sampleBytes.size >= 2 &&
+            sampleBytes[0] == 0xFE.toByte() &&
+            sampleBytes[1] == 0xFF.toByte()
+        ) {
+            return Charsets.UTF_16BE
+        }
+
+        // Heuristic check for UTF-16 without BOM (frequent NUL bytes)
+        val zeroCount = sampleBytes.count { it == 0.toByte() }
+        if (sampleBytes.size >= 16 && zeroCount > sampleBytes.size / 4) {
+            val oddZeros = sampleBytes.indices.count { it % 2 == 1 && sampleBytes[it] == 0.toByte() }
+            val evenZeros = sampleBytes.indices.count { it % 2 == 0 && sampleBytes[it] == 0.toByte() }
+            if (oddZeros > evenZeros * 2) return Charsets.UTF_16LE
+            if (evenZeros > oddZeros * 2) return Charsets.UTF_16BE
+            throw TxtImportException("文件似乎不是纯文本（包含异常二进制内容）", isEncodingFailure = true)
+        }
+
+        // Try strict UTF-8 decoding
+        if (canDecodeStrictly(sampleBytes, Charsets.UTF_8)) {
+            return Charsets.UTF_8
+        }
+
+        // Try GB18030 (superset of GBK / GB2312)
+        val gb18030 = runCatching { Charset.forName("GB18030") }.getOrElse { Charset.forName("GBK") }
+        if (canDecodeStrictly(sampleBytes, gb18030)) {
+            return gb18030
+        }
+
+        throw TxtImportException("无法自动识别文件编码，请手动选择 UTF-8、GB18030 或 UTF-16", isEncodingFailure = true)
+    }
+
+    private fun canDecodeStrictly(bytes: ByteArray, charset: Charset): Boolean {
+        // Trim last 3 bytes to avoid false failures on a multibyte sequence split at sample boundary
+        val safeLen = if (bytes.size > 64) bytes.size - 3 else bytes.size
+        val decoder = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return runCatching {
+            decoder.decode(ByteBuffer.wrap(bytes, 0, safeLen))
+            true
+        }.getOrDefault(false)
+    }
+
+    fun importFromStream(
+        inputStream: InputStream,
+        originalFileName: String,
+        ownerId: String,
+        storage: LocalStorageManager,
+        charsetOption: TxtCharsetOption = TxtCharsetOption.AUTO,
+    ): ImportedTxtResult {
+        val bookId = "book_" + UUID.randomUUID().toString().replace("-", "").take(16)
+        val rawFile = File(storage.tempDir(ownerId), "$bookId.raw.tmp")
+        val shaDigest = MessageDigest.getInstance("SHA-256")
+        var totalBytes = 0L
+
+        try {
+            val buf = ByteArray(16 * 1024)
+            rawFile.outputStream().use { out ->
+                while (true) {
+                    val n = inputStream.read(buf)
+                    if (n <= 0) break
+                    totalBytes += n
+                    if (totalBytes > MAX_FILE_BYTES) {
+                        throw TxtImportException("文件超过 64 MB 上限，无法导入")
+                    }
+                    shaDigest.update(buf, 0, n)
+                    out.write(buf, 0, n)
+                }
+            }
+
+            if (totalBytes == 0L) {
+                throw TxtImportException("文件内容为空，没有读取到正文")
+            }
+
+            val sampleLen = minOf(totalBytes.toInt(), 32 * 1024)
+            val sample = ByteArray(sampleLen)
+            FileInputStream(rawFile).use { fis ->
+                var off = 0
+                while (off < sampleLen) {
+                    val r = fis.read(sample, off, sampleLen - off)
+                    if (r <= 0) break
+                    off += r
+                }
+            }
+
+            val charset = when (charsetOption) {
+                TxtCharsetOption.AUTO -> detectCharset(sample)
+                else -> Charset.forName(charsetOption.charsetName)
+            }
+
+            val targetFile = File(storage.booksDir(ownerId), "$bookId.txt")
+            val parsed = parseAndNormalizeToFile(rawFile, targetFile, charset, storage)
+            val shaHex = shaDigest.digest().joinToString("") { "%02x".format(it) }
+
+            val cleanTitle = originalFileName
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .replace(Regex("\\.txt$", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .ifBlank { "未命名作品" }
+                .take(30)
+
+            return ImportedTxtResult(
+                bookId = bookId,
+                suggestedTitle = cleanTitle,
+                sourcePath = targetFile.absolutePath,
+                sourceSha256 = shaHex,
+                detectedCharset = charset.name(),
+                totalChars = parsed.totalChars,
+                chapters = parsed.chapters,
+                needsManualSplitHint = parsed.needsManualSplitHint,
+            )
+        } finally {
+            rawFile.delete()
+        }
+    }
+
+    private data class NormalizedParseOutput(
+        val totalChars: Int,
+        val chapters: List<ParsedChapter>,
+        val needsManualSplitHint: Boolean,
+    )
+
+    private fun parseAndNormalizeToFile(
+        rawFile: File,
+        targetFile: File,
+        charset: Charset,
+        storage: LocalStorageManager,
+    ): NormalizedParseOutput {
+        val detectedChapters = mutableListOf<ParsedChapter>()
+        var currentTitle: String? = null
+        var currentStart = 0L
+        var currentChars = 0
+        var totalChars = 0L
+        var isFirstLine = true
+        var headingCount = 0
+
+        storage.atomicWrite(targetFile) { out ->
+            val writer = out.bufferedWriter(Charsets.UTF_8)
+            BufferedReader(InputStreamReader(FileInputStream(rawFile), charset), 16 * 1024).use { reader ->
+                while (true) {
+                    var line = reader.readLine() ?: break
+                    if (isFirstLine) {
+                        line = line.removePrefix("\uFEFF")
+                        isFirstLine = false
+                    }
+                    val trimmed = line.trim()
+                    val isHeading = trimmed.isNotEmpty() &&
+                        trimmed.length <= MAX_HEADING_LENGTH &&
+                        CHAPTER_HEADING_REGEX.matches(trimmed)
+
+                    if (isHeading) {
+                        if (currentTitle != null && currentChars > 0) {
+                            detectedChapters.add(
+                                ParsedChapter(
+                                    orderIndex = detectedChapters.size + 1,
+                                    title = currentTitle!!,
+                                    startCharOffset = currentStart,
+                                    endCharOffset = totalChars,
+                                    charCount = currentChars,
+                                ),
+                            )
+                        } else if (currentTitle == null && currentChars > 0) {
+                            detectedChapters.add(
+                                ParsedChapter(
+                                    orderIndex = detectedChapters.size + 1,
+                                    title = "序章",
+                                    startCharOffset = 0L,
+                                    endCharOffset = totalChars,
+                                    charCount = currentChars,
+                                ),
+                            )
+                        }
+                        headingCount += 1
+                        currentTitle = trimmed
+                        currentStart = totalChars
+                        currentChars = 0
+                    }
+
+                    writer.write(line)
+                    writer.write("\n")
+                    val visibleCount = trimmed.length
+                    currentChars += visibleCount
+                    totalChars += line.length + 1
+                }
+            }
+            writer.flush()
+        }
+
+        if (totalChars == 0L || (detectedChapters.isEmpty() && currentChars == 0)) {
+            targetFile.delete()
+            throw TxtImportException("文件中没有读取到有效正文")
+        }
+
+        if (currentTitle != null) {
+            detectedChapters.add(
+                ParsedChapter(
+                    orderIndex = detectedChapters.size + 1,
+                    title = currentTitle!!,
+                    startCharOffset = currentStart,
+                    endCharOffset = totalChars,
+                    charCount = currentChars,
+                ),
+            )
+        } else {
+            // No headings found: return single chapter + hint so user can auto-split by paragraphs
+            detectedChapters.add(
+                ParsedChapter(
+                    orderIndex = 1,
+                    title = "全文",
+                    startCharOffset = 0L,
+                    endCharOffset = totalChars,
+                    charCount = currentChars,
+                ),
+            )
+        }
+
+        val totalVisibleChars = detectedChapters.sumOf { it.charCount }
+        return NormalizedParseOutput(
+            totalChars = totalVisibleChars,
+            chapters = detectedChapters,
+            needsManualSplitHint = headingCount == 0 && totalVisibleChars > DEFAULT_CHUNK_CHARS,
+        )
+    }
+
+    /**
+     * Paragraph-aware auto-splitter for novels without chapter headings.
+     * Streams from the normalized UTF-8 file so ultra-long paragraphs never cause OOM.
+     */
+    fun autoSplitByParagraphs(
+        normalizedFile: File,
+        targetCharsPerChapter: Int = DEFAULT_CHUNK_CHARS,
+    ): List<ParsedChapter> {
+        val result = mutableListOf<ParsedChapter>()
+        var chunkStart = 0L
+        var chunkVisibleChars = 0
+        var offset = 0L
+
+        normalizedFile.bufferedReader(Charsets.UTF_8).use { reader ->
+            while (true) {
+                val line = reader.readLine() ?: break
+                val lineLen = line.length + 1L
+                val visible = line.trim().length
+
+                if (visible > targetCharsPerChapter * 2 && chunkVisibleChars == 0) {
+                    // Ultra-long single paragraph: split into bounded slices
+                    var slicePos = 0
+                    while (slicePos < line.length) {
+                        val end = minOf(line.length, slicePos + targetCharsPerChapter)
+                        val sliceChars = line.substring(slicePos, end).trim().length
+                        result.add(
+                            ParsedChapter(
+                                orderIndex = result.size + 1,
+                                title = "第 ${result.size + 1} 章",
+                                startCharOffset = offset + slicePos,
+                                endCharOffset = offset + end,
+                                charCount = maxOf(1, sliceChars),
+                            ),
+                        )
+                        slicePos = end
+                    }
+                    offset += lineLen
+                    chunkStart = offset
+                    continue
+                }
+
+                chunkVisibleChars += visible
+                offset += lineLen
+
+                if (chunkVisibleChars >= targetCharsPerChapter) {
+                    result.add(
+                        ParsedChapter(
+                            orderIndex = result.size + 1,
+                            title = "第 ${result.size + 1} 章",
+                            startCharOffset = chunkStart,
+                            endCharOffset = offset,
+                            charCount = chunkVisibleChars,
+                        ),
+                    )
+                    chunkStart = offset
+                    chunkVisibleChars = 0
+                }
+            }
+        }
+
+        if (chunkVisibleChars > 0) {
+            result.add(
+                ParsedChapter(
+                    orderIndex = result.size + 1,
+                    title = "第 ${result.size + 1} 章",
+                    startCharOffset = chunkStart,
+                    endCharOffset = offset,
+                    charCount = chunkVisibleChars,
+                ),
+            )
+        }
+        return result
+    }
+}

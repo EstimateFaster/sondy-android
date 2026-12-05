@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="sondy_exports" path="sondy_accounts/" />
+    <cache-path name="sondy_cache" path="." />
+</paths>

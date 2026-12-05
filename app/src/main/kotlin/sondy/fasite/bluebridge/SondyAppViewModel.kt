@@ -1,0 +1,1159 @@
+package sondy.fasite.bluebridge
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import sondy.fasite.bluebridge.data.cover.CoverGenerator
+import sondy.fasite.bluebridge.data.cover.CoverSpec
+import sondy.fasite.bluebridge.data.db.*
+import sondy.fasite.bluebridge.data.importer.ImportedTxtResult
+import sondy.fasite.bluebridge.data.importer.ParsedChapter
+import sondy.fasite.bluebridge.data.importer.TxtCharsetOption
+import sondy.fasite.bluebridge.data.importer.TxtImportEngine
+import sondy.fasite.bluebridge.data.prefs.AppPreferences
+import sondy.fasite.bluebridge.data.prefs.LibraryViewMode
+import sondy.fasite.bluebridge.data.prefs.ThemeMode
+import sondy.fasite.bluebridge.data.security.PendingOAuthState
+import sondy.fasite.bluebridge.data.storage.LocalStorageManager
+import sondy.fasite.bluebridge.data.storage.StorageStats
+import sondy.fasite.bluebridge.engine.*
+import sondy.fasite.bluebridge.network.*
+import sondy.fasite.bluebridge.network.dto.*
+import java.io.File
+import java.util.UUID
+
+data class BookWithChapters(
+    val book: BookEntity,
+    val chapters: List<ChapterEntity>,
+    val latestTask: TaskEntity? = null,
+) {
+    val coverSpec: CoverSpec
+        get() = CoverSpec(book.coverPalette, book.coverLayout, book.coverSalt, book.coverImagePath)
+
+    val doneCount: Int get() = chapters.count { it.state == "DONE" }
+    val failedCount: Int get() = chapters.count { it.state == "FAILED" }
+    val totalCount: Int get() = chapters.size
+}
+
+data class DraftImportState(
+    val imported: ImportedTxtResult,
+    val title: String,
+    val cover: CoverSpec,
+    val selectedIndices: Set<Int>,
+    val narrationMode: NarrationMode = NarrationMode.MULTI_ROLE,
+    val narratorVoiceId: String = "",
+    val narratorVoiceName: String = "默认旁白",
+)
+
+data class CheckoutSessionState(
+    val action: SubscriptionActionType,
+    val targetPlan: PlanId,
+    val quote: QuoteDto? = null,
+    val order: OrderDto? = null,
+    val orderIdempotencyKey: String = UUID.randomUUID().toString(),
+    val payIdempotencyKey: String = UUID.randomUUID().toString(),
+    val loadingQuote: Boolean = false,
+    val submittingPayment: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+data class SondyUiState(
+    val isBooting: Boolean = true,
+    val isSignedIn: Boolean = false,
+    val isOffline: Boolean = false,
+    val authBusy: Boolean = false,
+    val authError: String? = null,
+    val authSuccessWelcomeName: String? = null,
+    val pendingOAuthUrl: String? = null,
+    val user: UserDto? = null,
+    val meta: MetaDto? = null,
+    val appConfig: AppConfigDto? = null,
+    val latestRelease: LatestReleaseResponseDto? = null,
+    val announcements: List<AnnouncementDto> = emptyList(),
+    val subscription: SubscriptionDto? = null,
+    val plans: List<PlanOfferDto> = emptyList(),
+    val quota: QuotaDto? = null,
+    val quotaStale: Boolean = false,
+    val voices: List<VoiceDto> = emptyList(),
+    val orders: List<OrderDto> = emptyList(),
+    val ordersNextCursor: String? = null,
+    val books: List<BookWithChapters> = emptyList(),
+    val modelProfiles: List<ModelProfileEntity> = emptyList(),
+    val storageStats: StorageStats = StorageStats(0, 0, 0, 0),
+    val draftImport: DraftImportState? = null,
+    val checkout: CheckoutSessionState? = null,
+    val prefs: AppPreferences = AppPreferences(),
+    val toastMessage: String? = null,
+) {
+    val activeOwnerId: String get() = user?.userId ?: ""
+
+    val commerceEnabled: Boolean
+        get() = (meta?.features?.commerceEnabled ?: false) &&
+            !(appConfig?.maintenance?.purchase ?: false) &&
+            !(appConfig?.maintenance?.global ?: false)
+
+    val builtinGenerationEnabled: Boolean
+        get() = (meta?.features?.builtinGenerationEnabled ?: false) &&
+            !(appConfig?.maintenance?.global ?: false)
+
+    val canCustomModels: Boolean
+        get() = subscription?.entitlements?.canUseCustomModels == true
+
+    val activeTaskBook: BookWithChapters?
+        get() = books.firstOrNull { b ->
+            val st = b.latestTask?.taskState
+            st == TaskState.QUEUED.name || st == TaskState.RUNNING.name ||
+                st == TaskState.PAUSED.name || st == TaskState.WAITING_QUOTA.name ||
+                st == TaskState.WAITING_NETWORK.name || st == TaskState.FAILED.name
+        }
+
+    val exhaustedQuotaWindows: List<QuotaWindowDto>
+        get() = quota?.windows?.filter { it.blocked || it.remainingIntPercent <= 0 }.orEmpty()
+
+    val lowQuotaWindows: List<QuotaWindowDto>
+        get() = quota?.windows?.filter { !it.blocked && it.remainingIntPercent in 1..20 }.orEmpty()
+}
+
+class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(SondyUiState())
+    val uiState: StateFlow<SondyUiState> = _uiState.asStateFlow()
+
+    val playerState = app.audioPlayer.state
+    val auditionVoiceId = app.audioPlayer.auditionVoiceId
+    val serverClock: ServerClock get() = app.apiClient.serverClock
+
+    private var ownerDataJob: kotlinx.coroutines.Job? = null
+
+    init {
+        app.audioPlayer.connect()
+        observePreferences()
+        bootstrapSession()
+    }
+
+    private fun observePreferences() {
+        viewModelScope.launch {
+            app.prefsStore.preferences.collect { p ->
+                _uiState.update { it.copy(prefs = p) }
+            }
+        }
+    }
+
+    private fun bootstrapSession() {
+        viewModelScope.launch {
+            val tokens = app.sessionStore.readTokens()
+            val cachedUser = app.sessionStore.readCachedUser()
+            if (tokens != null && cachedUser != null) {
+                _uiState.update {
+                    it.copy(
+                        isBooting = false,
+                        isSignedIn = true,
+                        user = cachedUser,
+                    )
+                }
+                bindOwnerLocalData(cachedUser.userId)
+                refreshAllRemoteData()
+            } else {
+                _uiState.update { it.copy(isBooting = false, isSignedIn = false) }
+                refreshPublicRemoteData()
+            }
+        }
+    }
+
+    private fun bindOwnerLocalData(ownerId: String) {
+        ownerDataJob?.cancel()
+        ownerDataJob = viewModelScope.launch {
+            ensureBuiltinModelProfiles(ownerId)
+            reconcileMissingAudioFiles(ownerId)
+
+            combine(
+                app.database.bookDao().observeBooks(ownerId),
+                app.database.taskDao().observeTasks(ownerId),
+                app.database.modelProfileDao().observeProfiles(ownerId),
+            ) { books, tasks, profiles ->
+                val tasksByBook = tasks.groupBy { it.bookId }
+                val hydrated = withContext(Dispatchers.IO) {
+                    books.map { book ->
+                        val chapters = app.database.chapterDao().getChaptersSync(book.bookId)
+                        BookWithChapters(
+                            book = book,
+                            chapters = chapters,
+                            latestTask = tasksByBook[book.bookId]?.maxByOrNull { it.updatedAt },
+                        )
+                    }
+                }
+                val playableCount = hydrated.sumOf { b ->
+                    b.chapters.count { it.state == "DONE" && app.storage.isPlayableAudioFile(it.audioPath) }
+                }
+                val stats = withContext(Dispatchers.IO) {
+                    app.storage.computeStorageStats(ownerId, playableCount)
+                }
+                Triple(hydrated, profiles, stats)
+            }.collect { (hydrated, profiles, stats) ->
+                _uiState.update {
+                    it.copy(
+                        books = hydrated,
+                        modelProfiles = profiles,
+                        storageStats = stats,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureBuiltinModelProfiles(ownerId: String) = withContext(Dispatchers.IO) {
+        val dao = app.database.modelProfileDao()
+        val now = System.currentTimeMillis()
+        if (dao.getProfilesByKind(ownerId, "LLM").none { it.isBuiltin }) {
+            dao.upsertProfile(
+                ModelProfileEntity(
+                    profileId = "${ownerId}_builtin_llm",
+                    ownerId = ownerId,
+                    kind = "LLM",
+                    name = "DeepSeek",
+                    baseUrl = BuildConfig.CLOUD_BASE_URL,
+                    modelName = _uiState.value.appConfig?.defaultModels?.llm?.ifBlank { "llm-deepseek" } ?: "llm-deepseek",
+                    adapter = "builtin",
+                    isBuiltin = true,
+                    tested = true,
+                    selected = true,
+                    createdAt = now,
+                ),
+            )
+        }
+        if (dao.getProfilesByKind(ownerId, "TTS").none { it.isBuiltin }) {
+            dao.upsertProfile(
+                ModelProfileEntity(
+                    profileId = "${ownerId}_builtin_tts",
+                    ownerId = ownerId,
+                    kind = "TTS",
+                    name = "Fish Audio",
+                    baseUrl = BuildConfig.CLOUD_BASE_URL,
+                    modelName = _uiState.value.appConfig?.defaultModels?.tts?.ifBlank { "tts-fish-audio" } ?: "tts-fish-audio",
+                    adapter = "builtin",
+                    isBuiltin = true,
+                    tested = true,
+                    selected = true,
+                    createdAt = now,
+                ),
+            )
+        }
+    }
+
+    private suspend fun reconcileMissingAudioFiles(ownerId: String) = withContext(Dispatchers.IO) {
+        val chapters = app.database.chapterDao().getAllChaptersForOwner(ownerId)
+        chapters.filter { it.state == "DONE" && !app.storage.isPlayableAudioFile(it.audioPath) }
+            .forEach { broken ->
+                app.database.chapterDao().updateChapterStatus(
+                    chapterId = broken.chapterId,
+                    state = "PENDING",
+                    progress = 0,
+                    audioPath = null,
+                    durationMs = 0L,
+                    engineType = broken.engineType,
+                    errorMessage = "本地音频文件缺失",
+                )
+            }
+    }
+
+    // --- Real Cloud OAuth (PKCE + Verified App Links) ---
+
+    fun startGitHubOAuth(onLaunchUrl: (String) -> Unit) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(authBusy = true, authError = null) }
+            val pkce = PkceGenerator.generate()
+            when (val res = app.apiClient.startMobileLogin(pkce.codeChallenge)) {
+                is ApiResult.Success -> {
+                    val url = res.data.authorizationUrl
+                    if (!AppLinkCallbackParser.isTrustedAuthorizationUrl(url)) {
+                        _uiState.update {
+                            it.copy(authBusy = false, authError = "授权链接域名不受信任，已阻止打开")
+                        }
+                        return@launch
+                    }
+                    app.sessionStore.savePendingOAuth(
+                        PendingOAuthState(
+                            loginId = res.data.loginId,
+                            codeVerifier = pkce.codeVerifier,
+                            expiresAt = res.data.expiresAt,
+                            createdAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    _uiState.update { it.copy(authBusy = false, pendingOAuthUrl = url) }
+                    onLaunchUrl(url)
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            authBusy = false,
+                            authError = if (res.isNetworkError) "无法连接 GitHub 授权服务，请检查网络后重试" else res.userFacingMessage(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun handleAppLinkCallback(uri: Uri) {
+        viewModelScope.launch {
+            val pending = app.sessionStore.readPendingOAuth()
+            val parsed = AppLinkCallbackParser.parse(
+                rawUri = uri.toString(),
+                expectedHost = BuildConfig.APP_LINK_HOST,
+                expectedPath = BuildConfig.APP_LINK_PATH,
+                pendingLoginId = pending?.loginId,
+            )
+            when (parsed) {
+                is AppLinkCallbackResult.OAuthFailed -> {
+                    app.sessionStore.clearPendingOAuth()
+                    _uiState.update {
+                        it.copy(authBusy = false, authError = "GitHub 授权未完成或已取消，请重试")
+                    }
+                }
+                is AppLinkCallbackResult.Rejected -> {
+                    _uiState.update { it.copy(authBusy = false, authError = parsed.reason) }
+                }
+                is AppLinkCallbackResult.Success -> {
+                    if (pending == null) {
+                        _uiState.update { it.copy(authBusy = false, authError = "登录状态已失效，请重新发起登录") }
+                        return@launch
+                    }
+                    if (app.apiClient.serverClock.isExpired(pending.expiresAt)) {
+                        app.sessionStore.clearPendingOAuth()
+                        _uiState.update { it.copy(authBusy = false, authError = "登录会话已超时，请重新授权") }
+                        return@launch
+                    }
+                    _uiState.update { it.copy(authBusy = true, authError = null) }
+                    // Consume pending state immediately so handoffCode is never replayed
+                    app.sessionStore.clearPendingOAuth()
+                    when (val ex = app.apiClient.exchangeMobileLogin(parsed.loginId, parsed.handoffCode, pending.codeVerifier)) {
+                        is ApiResult.Success -> {
+                            val user = ex.data.user
+                            app.sessionStore.saveCachedUser(user)
+                            _uiState.update {
+                                it.copy(
+                                    authBusy = false,
+                                    isSignedIn = true,
+                                    user = user,
+                                    authSuccessWelcomeName = user.githubLogin,
+                                )
+                            }
+                            bindOwnerLocalData(user.userId)
+                            refreshAllRemoteData()
+                        }
+                        is ApiResult.Failure -> {
+                            _uiState.update {
+                                it.copy(authBusy = false, authError = ex.userFacingMessage())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissAuthWelcome() {
+        _uiState.update { it.copy(authSuccessWelcomeName = null) }
+    }
+
+    fun clearAuthError() {
+        _uiState.update { it.copy(authError = null) }
+    }
+
+    fun logout() {
+        viewModelScope.launch {
+            app.audioPlayer.stopAndClear()
+            val res = app.apiClient.logout()
+            ownerDataJob?.cancel()
+            _uiState.update {
+                SondyUiState(
+                    isBooting = false,
+                    isSignedIn = false,
+                    meta = it.meta,
+                    appConfig = it.appConfig,
+                    latestRelease = it.latestRelease,
+                    voices = it.voices,
+                    prefs = it.prefs,
+                    toastMessage = if (res is ApiResult.Failure && res.isNetworkError) {
+                        "已退出本机登录（离线状态无法确认远端撤销）"
+                    } else {
+                        "已退出登录，本地作品已保留"
+                    },
+                )
+            }
+        }
+    }
+
+    // --- Real Cloud Data Sync ---
+
+    fun refreshPublicRemoteData() {
+        viewModelScope.launch {
+            val metaRes = app.apiClient.getMeta()
+            val cfgRes = app.apiClient.getAppConfig(BuildConfig.VERSION_CODE)
+            val relRes = app.apiClient.getLatestRelease(BuildConfig.VERSION_CODE)
+            val voicesRes = app.apiClient.getVoices(limit = 100)
+
+            val networkDown = listOf(metaRes, cfgRes).all { it is ApiResult.Failure && it.isNetworkError }
+            _uiState.update { st ->
+                st.copy(
+                    isOffline = networkDown,
+                    meta = (metaRes as? ApiResult.Success)?.data ?: st.meta,
+                    appConfig = (cfgRes as? ApiResult.Success)?.data ?: st.appConfig,
+                    latestRelease = (relRes as? ApiResult.Success)?.data ?: st.latestRelease,
+                    voices = (voicesRes as? ApiResult.Success)?.data?.items?.filter { it.enabled }
+                        ?.sortedBy { it.sortOrder } ?: st.voices,
+                )
+            }
+        }
+    }
+
+    fun refreshAllRemoteData() {
+        viewModelScope.launch {
+            refreshPublicRemoteData()
+            if (!_uiState.value.isSignedIn) return@launch
+
+            val meRes = app.apiClient.getMe()
+            val subRes = app.apiClient.getSubscription()
+            val plansRes = app.apiClient.getPlans()
+            val quotaRes = app.apiClient.getQuota()
+            val annRes = app.apiClient.getAnnouncements()
+
+            val anyAuthExpired = listOf(meRes, subRes, quotaRes).any {
+                it is ApiResult.Failure && (it.code == ApiErrorCode.SESSION_EXPIRED || it.code == ApiErrorCode.AUTH_REQUIRED)
+            }
+            if (anyAuthExpired && app.sessionStore.readTokens() == null) {
+                _uiState.update { it.copy(isSignedIn = false, authError = "登录已过期，请重新登录") }
+                return@launch
+            }
+
+            if (meRes is ApiResult.Success) {
+                app.sessionStore.saveCachedUser(meRes.data)
+            }
+
+            val isOfflineNow = listOf(meRes, subRes, quotaRes).all { it is ApiResult.Failure && it.isNetworkError }
+            _uiState.update { st ->
+                st.copy(
+                    isOffline = isOfflineNow,
+                    user = (meRes as? ApiResult.Success)?.data ?: st.user,
+                    subscription = (subRes as? ApiResult.Success)?.data ?: st.subscription,
+                    plans = (plansRes as? ApiResult.Success)?.data?.items ?: st.plans,
+                    quota = (quotaRes as? ApiResult.Success)?.data ?: st.quota,
+                    quotaStale = quotaRes is ApiResult.Failure,
+                    announcements = (annRes as? ApiResult.Success)?.data?.items ?: st.announcements,
+                )
+            }
+            if (!isOfflineNow) {
+                app.prefsStore.setLastSyncEpochMs(System.currentTimeMillis())
+            }
+        }
+    }
+
+    fun checkForUpdates(onResult: (LatestReleaseResponseDto?, String?) -> Unit) {
+        viewModelScope.launch {
+            when (val res = app.apiClient.getLatestRelease(BuildConfig.VERSION_CODE)) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(latestRelease = res.data) }
+                    onResult(res.data, null)
+                }
+                is ApiResult.Failure -> onResult(null, res.userFacingMessage())
+            }
+        }
+    }
+
+    // --- Commercial Orders & Redemption Payment ---
+
+    fun startCheckout(action: SubscriptionActionType, targetPlan: PlanId) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    checkout = CheckoutSessionState(
+                        action = action,
+                        targetPlan = targetPlan,
+                        loadingQuote = true,
+                    ),
+                )
+            }
+            when (val res = app.apiClient.quoteOrder(action, targetPlan)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            checkout = it.checkout?.copy(
+                                quote = res.data,
+                                loadingQuote = false,
+                                errorMessage = null,
+                            ),
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            checkout = it.checkout?.copy(
+                                loadingQuote = false,
+                                errorMessage = res.userFacingMessage(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun resumeExistingOrderForPayment(order: OrderDto) {
+        _uiState.update {
+            it.copy(
+                checkout = CheckoutSessionState(
+                    action = order.parsedAction,
+                    targetPlan = order.parsedTargetPlan,
+                    order = order,
+                    loadingQuote = false,
+                ),
+            )
+        }
+    }
+
+    fun submitRedemptionPayment(redemptionCode: String, onCompleted: (OrderDto) -> Unit) {
+        val cleanCode = redemptionCode.trim()
+        if (cleanCode.isEmpty()) {
+            _uiState.update { it.copy(checkout = it.checkout?.copy(errorMessage = "请输入兑换凭证")) }
+            return
+        }
+        viewModelScope.launch {
+            val session = _uiState.value.checkout ?: return@launch
+            _uiState.update { it.copy(checkout = session.copy(submittingPayment = true, errorMessage = null)) }
+
+            // Step 1: Ensure order exists using stable idempotency key for this quote
+            val order = session.order ?: run {
+                val quote = session.quote
+                if (quote == null) {
+                    _uiState.update { it.copy(checkout = it.checkout?.copy(submittingPayment = false, errorMessage = "请先获取最新报价")) }
+                    return@launch
+                }
+                when (val createRes = app.apiClient.createOrder(quote.quoteId, session.orderIdempotencyKey)) {
+                    is ApiResult.Success -> {
+                        _uiState.update { it.copy(checkout = it.checkout?.copy(order = createRes.data)) }
+                        createRes.data
+                    }
+                    is ApiResult.Failure -> {
+                        _uiState.update {
+                            it.copy(checkout = it.checkout?.copy(submittingPayment = false, errorMessage = createRes.userFacingMessage()))
+                        }
+                        return@launch
+                    }
+                }
+            }
+
+            // Step 2: Pay order with redemption code using independent payment idempotency key
+            val payKey = _uiState.value.checkout?.payIdempotencyKey ?: UUID.randomUUID().toString()
+            when (val payRes = app.apiClient.payOrderWithRedemption(order.orderId, cleanCode, payKey)) {
+                is ApiResult.Success -> handleOrderStateAfterPayment(payRes.data, onCompleted)
+                is ApiResult.Failure -> {
+                    if (payRes.isNetworkError || payRes.code == ApiErrorCode.FULFILLMENT_PENDING || payRes.code == ApiErrorCode.IDEMPOTENCY_CONFLICT) {
+                        // Unknown payment state: query original order rather than creating a new one
+                        when (val pollRes = app.apiClient.getOrder(order.orderId)) {
+                            is ApiResult.Success -> handleOrderStateAfterPayment(pollRes.data, onCompleted)
+                            is ApiResult.Failure -> {
+                                _uiState.update {
+                                    it.copy(
+                                        checkout = it.checkout?.copy(
+                                            submittingPayment = false,
+                                            errorMessage = "支付状态待确认，请在订单记录中查看原订单，切勿重复提交",
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        // Rotate payment idempotency key only when invalid redemption code rejected cleanly
+                        val nextKey = if (payRes.code == ApiErrorCode.REDEMPTION_INVALID) UUID.randomUUID().toString() else payKey
+                        _uiState.update {
+                            it.copy(
+                                checkout = it.checkout?.copy(
+                                    submittingPayment = false,
+                                    payIdempotencyKey = nextKey,
+                                    errorMessage = payRes.userFacingMessage(),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun handleOrderStateAfterPayment(order: OrderDto, onCompleted: (OrderDto) -> Unit) {
+        _uiState.update { it.copy(checkout = it.checkout?.copy(order = order, submittingPayment = false)) }
+        when (order.parsedStatus) {
+            AppOrderStatus.COMPLETED -> {
+                refreshAllRemoteData()
+                onCompleted(order)
+            }
+            AppOrderStatus.PAID_PENDING_FULFILLMENT, AppOrderStatus.PAYMENT_VERIFYING -> {
+                _uiState.update {
+                    it.copy(checkout = it.checkout?.copy(errorMessage = "支付已确认，正在履约中，请稍后点击查询订单状态"))
+                }
+            }
+            AppOrderStatus.FULFILLMENT_ERROR -> {
+                _uiState.update {
+                    it.copy(checkout = it.checkout?.copy(errorMessage = "订单履约异常（${order.fulfillmentErrorCode ?: "未知"}），请联系支持核实"))
+                }
+            }
+            else -> {
+                _uiState.update {
+                    it.copy(checkout = it.checkout?.copy(errorMessage = "当前订单状态：${order.parsedStatus.displayLabel}"))
+                }
+            }
+        }
+    }
+
+    fun loadOrders(loadMore: Boolean = false) {
+        viewModelScope.launch {
+            val cursor = if (loadMore) _uiState.value.ordersNextCursor else null
+            when (val res = app.apiClient.listOrders(limit = 25, cursor = cursor)) {
+                is ApiResult.Success -> {
+                    _uiState.update { st ->
+                        val merged = if (loadMore) st.orders + res.data.items else res.data.items
+                        st.copy(orders = merged, ordersNextCursor = res.data.nextCursor)
+                    }
+                }
+                is ApiResult.Failure -> showToast(res.userFacingMessage())
+            }
+        }
+    }
+
+    fun cancelPendingOrder(orderId: String) {
+        viewModelScope.launch {
+            when (val res = app.apiClient.cancelOrder(orderId)) {
+                is ApiResult.Success -> {
+                    showToast("订单已取消")
+                    loadOrders(loadMore = false)
+                }
+                is ApiResult.Failure -> showToast(res.userFacingMessage())
+            }
+        }
+    }
+
+    fun clearCheckout() {
+        _uiState.update { it.copy(checkout = null) }
+    }
+
+    // --- TXT Import, Draft Editing & Generation Engine ---
+
+    fun importTxtUri(
+        context: Context,
+        uri: Uri,
+        charsetOption: TxtCharsetOption = TxtCharsetOption.AUTO,
+        onImported: () -> Unit,
+        onError: (String, Boolean) -> Unit,
+    ) {
+        val ownerId = _uiState.value.activeOwnerId
+        if (ownerId.isBlank()) {
+            onError("请先登录账号", false)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val name = resolveFileName(context, uri) ?: "novel.txt"
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("无法读取所选文件")
+                    stream.use { input ->
+                        TxtImportEngine.importFromStream(input, name, ownerId, app.storage, charsetOption)
+                    }
+                }
+                val defaultVoice = _uiState.value.voices.firstOrNull { it.narratorEligible } ?: _uiState.value.voices.firstOrNull()
+                val cover = CoverGenerator.pickCover(result.suggestedTitle, 0)
+                _uiState.update {
+                    it.copy(
+                        draftImport = DraftImportState(
+                            imported = result,
+                            title = result.suggestedTitle,
+                            cover = cover,
+                            selectedIndices = result.chapters.map { ch -> ch.orderIndex }.toSet(),
+                            narratorVoiceId = defaultVoice?.voiceId.orEmpty(),
+                            narratorVoiceName = defaultVoice?.name ?: "自动选择",
+                        ),
+                    )
+                }
+                onImported()
+            } catch (e: sondy.fasite.bluebridge.data.importer.TxtImportException) {
+                onError(e.message ?: "导入失败", e.isEncodingFailure)
+            } catch (e: Exception) {
+                onError(e.message ?: "读取文件失败", false)
+            }
+        }
+    }
+
+    fun autoSplitDraftChapters() {
+        val draft = _uiState.value.draftImport ?: return
+        viewModelScope.launch {
+            val split = withContext(Dispatchers.IO) {
+                TxtImportEngine.autoSplitByParagraphs(File(draft.imported.sourcePath))
+            }
+            val updatedImported = draft.imported.copy(chapters = split, needsManualSplitHint = false)
+            _uiState.update {
+                it.copy(
+                    draftImport = draft.copy(
+                        imported = updatedImported,
+                        selectedIndices = split.map { ch -> ch.orderIndex }.toSet(),
+                    ),
+                )
+            }
+            showToast("已自动分为 ${split.size} 章")
+        }
+    }
+
+    fun updateDraftTitle(title: String) {
+        _uiState.update { it.copy(draftImport = it.draftImport?.copy(title = title.take(30))) }
+    }
+
+    fun updateDraftSelection(indices: Set<Int>) {
+        _uiState.update { it.copy(draftImport = it.draftImport?.copy(selectedIndices = indices)) }
+    }
+
+    fun updateDraftNarrationMode(mode: NarrationMode) {
+        _uiState.update { it.copy(draftImport = it.draftImport?.copy(narrationMode = mode)) }
+    }
+
+    fun updateDraftNarratorVoice(voiceId: String, voiceName: String) {
+        _uiState.update {
+            it.copy(draftImport = it.draftImport?.copy(narratorVoiceId = voiceId, narratorVoiceName = voiceName))
+        }
+    }
+
+    fun randomizeDraftCover() {
+        val draft = _uiState.value.draftImport ?: return
+        val next = CoverGenerator.randomize(draft.title.ifBlank { draft.imported.bookId }, draft.cover)
+        _uiState.update { it.copy(draftImport = draft.copy(cover = next)) }
+    }
+
+    fun importDraftCoverImage(context: Context, uri: Uri) {
+        val ownerId = _uiState.value.activeOwnerId
+        val draft = _uiState.value.draftImport ?: return
+        viewModelScope.launch {
+            runCatching {
+                app.storage.importCoverImage(context, ownerId, draft.imported.bookId, uri)
+            }.onSuccess { file ->
+                _uiState.update {
+                    it.copy(draftImport = draft.copy(cover = draft.cover.copy(imagePath = file.absolutePath)))
+                }
+                showToast("封面已更新")
+            }.onFailure {
+                showToast(it.message ?: "导入封面失败")
+            }
+        }
+    }
+
+    /**
+     * Persists the imported book & chapters locally and submits a GenerationRequest to the bound engine.
+     * In Release builds, DisabledGenerationEngine cleanly declines generation while preserving the saved local book.
+     */
+    fun confirmCreateBook(
+        onSavedAndQueued: (String) -> Unit,
+        onSavedEngineDisabled: (String, String) -> Unit,
+    ) {
+        val ownerId = _uiState.value.activeOwnerId
+        val draft = _uiState.value.draftImport ?: return
+        if (draft.selectedIndices.isEmpty()) {
+            showToast("请至少选择 1 个章节")
+            return
+        }
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val bookId = draft.imported.bookId
+            val cleanTitle = draft.title.trim().ifBlank { "未命名作品" }
+
+            val bookEntity = BookEntity(
+                bookId = bookId,
+                ownerId = ownerId,
+                title = cleanTitle,
+                sourcePath = draft.imported.sourcePath,
+                sourceSha256 = draft.imported.sourceSha256,
+                charCount = draft.imported.totalChars,
+                coverPalette = draft.cover.paletteId,
+                coverLayout = draft.cover.layoutId,
+                coverSalt = draft.cover.salt,
+                coverImagePath = draft.cover.imagePath,
+                narrationMode = draft.narrationMode.name,
+                narratorVoiceId = draft.narratorVoiceId,
+                narratorVoiceName = draft.narratorVoiceName,
+                createdAt = now,
+                updatedAt = now,
+            )
+            val chapters = draft.imported.chapters.map { ch ->
+                val selected = ch.orderIndex in draft.selectedIndices
+                ChapterEntity(
+                    chapterId = "${bookId}_ch_${ch.orderIndex}",
+                    bookId = bookId,
+                    orderIndex = ch.orderIndex,
+                    title = ch.title,
+                    sourceStartOffset = ch.startCharOffset,
+                    sourceEndOffset = ch.endCharOffset,
+                    charCount = ch.charCount,
+                    state = if (selected) "PENDING" else "EXCLUDED",
+                    engineType = app.generationEngine.engineType.name,
+                )
+            }
+            withContext(Dispatchers.IO) {
+                app.database.bookDao().upsertBook(bookEntity)
+                app.database.chapterDao().upsertChapters(chapters)
+            }
+
+            val llm = _uiState.value.modelProfiles.firstOrNull { it.kind == "LLM" && it.selected }
+            val tts = _uiState.value.modelProfiles.firstOrNull { it.kind == "TTS" && it.selected }
+            val selectedChapterIds = chapters.filter { it.state == "PENDING" }.map { ChapterId(it.chapterId) }
+            val request = GenerationRequest(
+                bookId = bookId,
+                ownerId = ownerId,
+                chapterIds = selectedChapterIds,
+                narrationMode = draft.narrationMode,
+                llmProfileRef = ModelProfileRef(
+                    profileId = llm?.profileId ?: "builtin-llm",
+                    isBuiltin = llm?.isBuiltin ?: true,
+                    displayName = llm?.name ?: "DeepSeek",
+                ),
+                ttsProfileRef = ModelProfileRef(
+                    profileId = tts?.profileId ?: "builtin-tts",
+                    isBuiltin = tts?.isBuiltin ?: true,
+                    displayName = tts?.name ?: "Fish Audio",
+                ),
+                voicePolicyRef = _uiState.value.appConfig?.defaultVoicePolicy ?: "auto_match",
+                configRevision = _uiState.value.appConfig?.configVersion ?: 0,
+            )
+
+            _uiState.update { it.copy(draftImport = null) }
+
+            runCatching {
+                app.generationEngine.enqueue(request)
+            }.onSuccess {
+                showToast("已开始生成（调试测试引擎）")
+                onSavedAndQueued(bookId)
+            }.onFailure { err ->
+                val msg = err.message ?: "生成服务暂未开放，作品已保存至本地书库"
+                onSavedEngineDisabled(bookId, msg)
+            }
+        }
+    }
+
+    fun pauseTask(taskId: String) {
+        viewModelScope.launch { app.generationEngine.pause(TaskId(taskId)) }
+    }
+
+    fun resumeTask(taskId: String) {
+        viewModelScope.launch { app.generationEngine.resume(TaskId(taskId)) }
+    }
+
+    fun retryChapter(taskId: String, chapterId: String) {
+        viewModelScope.launch {
+            runCatching { app.generationEngine.retryFailedChapter(TaskId(taskId), ChapterId(chapterId)) }
+                .onFailure { showToast(it.message ?: "暂不支持重试") }
+        }
+    }
+
+    fun cancelTask(taskId: String) {
+        viewModelScope.launch { app.generationEngine.cancel(TaskId(taskId)) }
+    }
+
+    // --- Book Operations & Local Audio ---
+
+    fun renameBook(bookId: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) {
+            showToast("书名不能为空")
+            return
+        }
+        val ownerId = _uiState.value.activeOwnerId
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.bookDao().updateTitle(bookId, ownerId, clean.take(30), System.currentTimeMillis())
+        }
+    }
+
+    fun randomizeBookCover(bookId: String) {
+        val ownerId = _uiState.value.activeOwnerId
+        val book = _uiState.value.books.firstOrNull { it.book.bookId == bookId }?.book ?: return
+        val next = CoverGenerator.randomize(book.title, CoverSpec(book.coverPalette, book.coverLayout, book.coverSalt, null))
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.bookDao().updateCover(bookId, ownerId, next.paletteId, next.layoutId, next.salt, null, System.currentTimeMillis())
+        }
+    }
+
+    fun importBookCoverImage(context: Context, bookId: String, uri: Uri) {
+        val ownerId = _uiState.value.activeOwnerId
+        val book = _uiState.value.books.firstOrNull { it.book.bookId == bookId }?.book ?: return
+        viewModelScope.launch {
+            runCatching {
+                app.storage.importCoverImage(context, ownerId, bookId, uri)
+            }.onSuccess { file ->
+                withContext(Dispatchers.IO) {
+                    app.database.bookDao().updateCover(
+                        bookId, ownerId, book.coverPalette, book.coverLayout, book.coverSalt, file.absolutePath, System.currentTimeMillis(),
+                    )
+                }
+                showToast("封面已更新")
+            }.onFailure {
+                showToast(it.message ?: "导入封面失败")
+            }
+        }
+    }
+
+    fun deleteBook(bookId: String) {
+        val ownerId = _uiState.value.activeOwnerId
+        val target = _uiState.value.books.firstOrNull { it.book.bookId == bookId } ?: return
+        if (playerState.value.bookId == bookId) {
+            app.audioPlayer.stopAndClear()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            app.storage.deleteBookFiles(
+                ownerId = ownerId,
+                bookId = bookId,
+                sourcePath = target.book.sourcePath,
+                coverPath = target.book.coverImagePath,
+                audioPaths = target.chapters.map { it.audioPath },
+            )
+            app.database.bookDao().deleteBook(bookId, ownerId)
+            showToast("已删除作品")
+        }
+    }
+
+    fun deleteAllBooks() {
+        val ownerId = _uiState.value.activeOwnerId
+        app.audioPlayer.stopAndClear()
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.bookDao().deleteAllBooks(ownerId)
+            app.database.taskDao().deleteAllTasks(ownerId)
+            app.database.playbackStateDao().clearPlaybackState(ownerId)
+            app.storage.deleteAllForOwner(ownerId)
+            showToast("已删除所有本地作品")
+        }
+    }
+
+    fun clearLocalCache() {
+        val ownerId = _uiState.value.activeOwnerId
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = app.storage.clearCacheForOwner(ownerId)
+            showToast(if (freed > 0L) "已清理 ${LocalStorageManager.formatBytes(freed)}" else "没有可清理的缓存")
+        }
+    }
+
+    fun playBookChapter(bookId: String, chapterId: String? = null): Boolean {
+        val ownerId = _uiState.value.activeOwnerId
+        val item = _uiState.value.books.firstOrNull { it.book.bookId == bookId } ?: return false
+        val targetId = chapterId
+            ?: item.book.lastListenedChapterId?.takeIf { id -> item.chapters.any { it.chapterId == id && it.state == "DONE" } }
+            ?: item.chapters.firstOrNull { it.state == "DONE" }?.chapterId
+            ?: run {
+                showToast("该作品暂无可播放的本地音频")
+                return false
+            }
+        val startPos = if (targetId == item.book.lastListenedChapterId) item.book.lastListenedPositionMs else 0L
+        val ok = app.audioPlayer.playChapter(ownerId, item.book, item.chapters, targetId, startPos)
+        if (!ok) {
+            showToast("音频文件缺失或不可读，无法播放")
+        }
+        return ok
+    }
+
+    fun exportBookAudioToUri(context: Context, bookId: String, destUri: Uri, onDone: (Boolean, String) -> Unit) {
+        val item = _uiState.value.books.firstOrNull { it.book.bookId == bookId }
+        if (item == null) {
+            onDone(false, "作品不存在")
+            return
+        }
+        val paths = item.chapters.filter { it.state == "DONE" }.mapNotNull { it.audioPath }
+        viewModelScope.launch {
+            runCatching {
+                context.contentResolver.openOutputStream(destUri)?.use { out ->
+                    app.storage.exportAudioFiles(paths, out)
+                } ?: throw IllegalStateException("无法写入目标导出文件")
+            }.onSuccess { count ->
+                onDone(true, "已导出 $count 章本地音频")
+            }.onFailure { err ->
+                onDone(false, err.message ?: "导出失败")
+            }
+        }
+    }
+
+    // --- Roles & Voices ---
+
+    fun observeRolesForBook(bookId: String): Flow<List<RoleBindingEntity>> =
+        app.database.roleBindingDao().observeRoles(bookId)
+
+    fun assignNarratorVoice(bookId: String, voice: VoiceDto) {
+        val ownerId = _uiState.value.activeOwnerId
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.bookDao().updateNarratorVoice(bookId, ownerId, voice.voiceId, voice.name, System.currentTimeMillis())
+            showToast("旁白音色已更换为 ${voice.name}")
+        }
+    }
+
+    fun assignRoleVoice(bindingId: String, roleName: String, voice: VoiceDto) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val meta = voice.tags.joinToString(" · ").ifBlank { voice.locale }
+            app.database.roleBindingDao().updateRoleVoice(bindingId, voice.voiceId, voice.name, meta)
+            showToast("已为「$roleName」更换为 ${voice.name}")
+        }
+    }
+
+    fun toggleVoiceAudition(voice: VoiceDto) {
+        if (voice.previewUrl.isNullOrBlank()) {
+            showToast("该音色暂无试听音频")
+            return
+        }
+        app.audioPlayer.toggleVoicePreview(voice.voiceId, voice.previewUrl)
+    }
+
+    fun stopVoiceAudition() {
+        app.audioPlayer.stopVoicePreview()
+    }
+
+    // --- Custom Model Profiles (Go+ Entitlement Controlled) ---
+
+    fun selectModelProfile(kind: String, profileId: String) {
+        val ownerId = _uiState.value.activeOwnerId
+        val target = _uiState.value.modelProfiles.firstOrNull { it.profileId == profileId } ?: return
+        if (!target.isBuiltin && !_uiState.value.canCustomModels) {
+            showToast("Go 及以上有效订阅可使用自定义模型")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.modelProfileDao().selectProfile(ownerId, kind, profileId)
+            showToast("已切换到「${target.name}」")
+        }
+    }
+
+    fun saveCustomModelProfile(
+        existingId: String?,
+        kind: String,
+        name: String,
+        baseUrl: String,
+        modelName: String,
+        adapter: String,
+        newApiKey: String?,
+        tested: Boolean,
+        testMessage: String,
+        onDone: () -> Unit,
+    ) {
+        val ownerId = _uiState.value.activeOwnerId
+        viewModelScope.launch {
+            val id = existingId ?: "custom_${kind.lowercase()}_${UUID.randomUUID().toString().take(10)}"
+            val existingHasKey = app.modelKeyStore.hasApiKey(id)
+            if (!newApiKey.isNullOrBlank()) {
+                app.modelKeyStore.saveApiKey(id, newApiKey)
+            }
+            val entity = ModelProfileEntity(
+                profileId = id,
+                ownerId = ownerId,
+                kind = kind,
+                name = name.trim(),
+                baseUrl = baseUrl.trim(),
+                modelName = modelName.trim(),
+                adapter = adapter,
+                isBuiltin = false,
+                hasApiKey = !newApiKey.isNullOrBlank() || existingHasKey,
+                tested = tested,
+                lastTestMessage = testMessage,
+                selected = _uiState.value.canCustomModels,
+                createdAt = System.currentTimeMillis(),
+            )
+            withContext(Dispatchers.IO) {
+                app.database.modelProfileDao().upsertProfile(entity)
+                if (_uiState.value.canCustomModels) {
+                    app.database.modelProfileDao().selectProfile(ownerId, kind, id)
+                }
+            }
+            showToast(if (existingId == null) "配置已添加" else "配置已更新")
+            onDone()
+        }
+    }
+
+    fun deleteCustomModelProfile(profileId: String, kind: String) {
+        val ownerId = _uiState.value.activeOwnerId
+        viewModelScope.launch(Dispatchers.IO) {
+            app.modelKeyStore.deleteApiKey(profileId)
+            app.database.modelProfileDao().deleteCustomProfile(profileId, ownerId)
+            val builtin = app.database.modelProfileDao().getProfilesByKind(ownerId, kind).firstOrNull { it.isBuiltin }
+            if (builtin != null) {
+                app.database.modelProfileDao().selectProfile(ownerId, kind, builtin.profileId)
+            }
+            showToast("配置已删除")
+        }
+    }
+
+    fun testCustomModelConnection(
+        existingId: String?,
+        kind: CustomModelKind,
+        baseUrl: String,
+        modelName: String,
+        adapter: String,
+        inputApiKey: String?,
+        onResult: (ModelTestResult) -> Unit,
+    ) {
+        if (!_uiState.value.canCustomModels) {
+            onResult(ModelTestResult(false, 403, "Go 及以上有效订阅才可执行自定义模型连接测试"))
+            return
+        }
+        viewModelScope.launch {
+            val effectiveKey = inputApiKey?.takeIf { it.isNotBlank() }
+                ?: existingId?.let { app.modelKeyStore.readApiKey(it) }
+            val result = app.modelTester.testConnection(
+                kind = kind,
+                baseUrl = baseUrl,
+                modelName = modelName,
+                adapter = adapter,
+                apiKey = effectiveKey,
+            )
+            onResult(result)
+        }
+    }
+
+    // --- Preferences & Debug Helpers ---
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            app.prefsStore.setThemeMode(mode)
+            showToast("外观：${mode.label}")
+        }
+    }
+
+    fun setLibraryViewMode(mode: LibraryViewMode) {
+        viewModelScope.launch { app.prefsStore.setLibraryViewMode(mode) }
+    }
+
+    fun createDebugSampleBook(onCreated: (String) -> Unit) {
+        if (!BuildConfig.ENABLE_DEBUG_TOOLS) return
+        val ownerId = _uiState.value.activeOwnerId.ifBlank { return }
+        viewModelScope.launch {
+            val bookId = EngineBindings.createDebugSampleNovel(ownerId, app.database, app.storage)
+            if (bookId != null) {
+                showToast("已载入调试测试样本（Engine=MOCK）")
+                onCreated(bookId)
+            }
+        }
+    }
+
+    fun showToast(message: String) {
+        _uiState.update { it.copy(toastMessage = message) }
+    }
+
+    fun clearToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    private fun resolveFileName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment
+
+    class Factory(private val app: SondyApplication) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = SondyAppViewModel(app) as T
+    }
+}

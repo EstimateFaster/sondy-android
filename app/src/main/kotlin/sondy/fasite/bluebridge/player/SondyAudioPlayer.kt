@@ -1,0 +1,378 @@
+package sondy.fasite.bluebridge.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import sondy.fasite.bluebridge.data.cover.CoverSpec
+import sondy.fasite.bluebridge.data.db.BookEntity
+import sondy.fasite.bluebridge.data.db.ChapterEntity
+import sondy.fasite.bluebridge.data.db.PlaybackStateEntity
+import sondy.fasite.bluebridge.data.db.SondyDatabase
+import sondy.fasite.bluebridge.data.storage.LocalStorageManager
+import java.io.File
+
+data class PlayerUiState(
+    val bookId: String? = null,
+    val bookTitle: String = "",
+    val cover: CoverSpec? = null,
+    val chapterId: String? = null,
+    val chapterIndex: Int = 0,
+    val chapterTitle: String = "",
+    val queue: List<ChapterEntity> = emptyList(),
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val speed: Float = 1.0f,
+    val sleepTimerRemainingSec: Int? = null,
+    val errorMessage: String? = null,
+) {
+    val hasActiveTrack: Boolean get() = bookId != null && chapterId != null
+    val progress: Float
+        get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+/**
+ * Manages real Media3 audiobook playback + optional voice preview audition.
+ * Only plays verified, existing local audio files.
+ */
+class SondyAudioPlayer(
+    private val context: Context,
+    private val database: SondyDatabase,
+    private val storage: LocalStorageManager,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var currentOwnerId: String? = null
+
+    private val _state = MutableStateFlow(PlayerUiState())
+    val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    // Separate lightweight player for voice catalog previewUrl audition
+    private var previewPlayer: ExoPlayer? = null
+    private val _auditionVoiceId = MutableStateFlow<String?>(null)
+    val auditionVoiceId: StateFlow<String?> = _auditionVoiceId.asStateFlow()
+
+    private var tickerJob: Job? = null
+    private var sleepJob: Job? = null
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isPlaying = isPlaying) }
+            persistPositionAsync()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val c = controller ?: return
+            if (playbackState == Player.STATE_READY) {
+                val dur = c.duration.coerceAtLeast(0L)
+                if (dur > 0L) _state.update { it.copy(durationMs = dur) }
+            } else if (playbackState == Player.STATE_ENDED) {
+                if (!nextChapter()) {
+                    _state.update { it.copy(isPlaying = false) }
+                }
+            }
+        }
+    }
+
+    fun connect() {
+        if (controllerFuture != null) return
+        val token = SessionToken(context, ComponentName(context, SondyPlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                runCatching {
+                    val mc = future.get()
+                    controller = mc
+                    mc.addListener(playerListener)
+                    startTicker()
+                }
+            },
+            ContextCompat.getMainExecutor(context),
+        )
+    }
+
+    fun playChapter(
+        ownerId: String,
+        book: BookEntity,
+        chapters: List<ChapterEntity>,
+        targetChapterId: String,
+        startPositionMs: Long = 0L,
+    ): Boolean {
+        val playableQueue = chapters
+            .filter { it.state == "DONE" && storage.isPlayableAudioFile(it.audioPath) }
+            .sortedBy { it.orderIndex }
+
+        val target = playableQueue.firstOrNull { it.chapterId == targetChapterId }
+            ?: return false
+        val file = File(target.audioPath!!)
+        if (!file.exists() || !file.canRead()) return false
+
+        currentOwnerId = ownerId
+        val cover = CoverSpec(book.coverPalette, book.coverLayout, book.coverSalt, book.coverImagePath)
+        _state.update {
+            it.copy(
+                bookId = book.bookId,
+                bookTitle = book.title,
+                cover = cover,
+                chapterId = target.chapterId,
+                chapterIndex = target.orderIndex,
+                chapterTitle = target.title,
+                queue = playableQueue,
+                positionMs = startPositionMs.coerceAtLeast(0L),
+                durationMs = target.durationMs.coerceAtLeast(1000L),
+                errorMessage = null,
+            )
+        }
+
+        stopVoicePreview()
+        val mediaItem = MediaItem.Builder()
+            .setMediaId(target.chapterId)
+            .setUri(Uri.fromFile(file))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("第 ${target.orderIndex} 章 · ${target.title}")
+                    .setAlbumTitle(book.title)
+                    .setArtist(book.author.ifBlank { "Sondy" })
+                    .build(),
+            )
+            .build()
+
+        val mc = controller
+        if (mc != null) {
+            mc.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
+            mc.setPlaybackSpeed(_state.value.speed)
+            mc.prepare()
+            mc.play()
+        } else {
+            connect()
+            scope.launch {
+                repeat(15) {
+                    delay(100)
+                    controller?.let { ready ->
+                        ready.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
+                        ready.setPlaybackSpeed(_state.value.speed)
+                        ready.prepare()
+                        ready.play()
+                        return@launch
+                    }
+                }
+            }
+        }
+        persistPositionAsync()
+        return true
+    }
+
+    fun togglePlayPause() {
+        val mc = controller ?: return
+        if (mc.isPlaying) {
+            mc.pause()
+        } else {
+            if (mc.playbackState == Player.STATE_IDLE && _state.value.hasActiveTrack) {
+                val cur = _state.value
+                val ch = cur.queue.firstOrNull { it.chapterId == cur.chapterId } ?: return
+                if (!storage.isPlayableAudioFile(ch.audioPath)) return
+                mc.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(ch.audioPath!!))), cur.positionMs)
+                mc.prepare()
+            }
+            mc.play()
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val dur = _state.value.durationMs.coerceAtLeast(0L)
+        val clamped = positionMs.coerceIn(0L, dur)
+        controller?.seekTo(clamped)
+        _state.update { it.copy(positionMs = clamped) }
+        persistPositionAsync()
+    }
+
+    fun seekBy(deltaMs: Long) {
+        seekTo(_state.value.positionMs + deltaMs)
+    }
+
+    fun setSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.5f)
+        controller?.setPlaybackSpeed(clamped)
+        _state.update { it.copy(speed = clamped) }
+        persistPositionAsync()
+    }
+
+    fun setSleepTimerMinutes(minutes: Int?) {
+        sleepJob?.cancel()
+        if (minutes == null || minutes <= 0) {
+            _state.update { it.copy(sleepTimerRemainingSec = null) }
+            return
+        }
+        _state.update { it.copy(sleepTimerRemainingSec = minutes * 60) }
+        sleepJob = scope.launch {
+            while (isActive) {
+                delay(1000L)
+                val left = (_state.value.sleepTimerRemainingSec ?: break) - 1
+                if (left <= 0) {
+                    controller?.pause()
+                    _state.update { it.copy(sleepTimerRemainingSec = null, isPlaying = false) }
+                    break
+                } else {
+                    _state.update { it.copy(sleepTimerRemainingSec = left) }
+                }
+            }
+        }
+    }
+
+    fun previousChapter(): Boolean {
+        val cur = _state.value
+        if (cur.positionMs > 5000L) {
+            seekTo(0L)
+            return true
+        }
+        val idx = cur.queue.indexOfFirst { it.chapterId == cur.chapterId }
+        if (idx <= 0) {
+            seekTo(0L)
+            return false
+        }
+        return switchToQueueChapter(cur.queue[idx - 1])
+    }
+
+    fun nextChapter(): Boolean {
+        val cur = _state.value
+        val idx = cur.queue.indexOfFirst { it.chapterId == cur.chapterId }
+        if (idx < 0 || idx >= cur.queue.lastIndex) return false
+        return switchToQueueChapter(cur.queue[idx + 1])
+    }
+
+    fun selectQueueChapter(chapterId: String): Boolean {
+        val target = _state.value.queue.firstOrNull { it.chapterId == chapterId } ?: return false
+        return switchToQueueChapter(target)
+    }
+
+    fun stopAndClear() {
+        controller?.stop()
+        controller?.clearMediaItems()
+        sleepJob?.cancel()
+        _state.value = PlayerUiState()
+    }
+
+    fun toggleVoicePreview(voiceId: String, previewUrl: String?): Boolean {
+        if (_auditionVoiceId.value == voiceId) {
+            stopVoicePreview()
+            return false
+        }
+        if (previewUrl.isNullOrBlank() || !previewUrl.startsWith("https://")) {
+            return false
+        }
+        stopVoicePreview()
+        controller?.pause()
+        val p = ExoPlayer.Builder(context).build().apply {
+            addListener(
+                object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_ENDED) {
+                            stopVoicePreview()
+                        }
+                    }
+                },
+            )
+            setMediaItem(MediaItem.fromUri(previewUrl))
+            prepare()
+            play()
+        }
+        previewPlayer = p
+        _auditionVoiceId.value = voiceId
+        return true
+    }
+
+    fun stopVoicePreview() {
+        previewPlayer?.release()
+        previewPlayer = null
+        _auditionVoiceId.value = null
+    }
+
+    private fun switchToQueueChapter(target: ChapterEntity): Boolean {
+        if (!storage.isPlayableAudioFile(target.audioPath)) return false
+        val file = File(target.audioPath!!)
+        _state.update {
+            it.copy(
+                chapterId = target.chapterId,
+                chapterIndex = target.orderIndex,
+                chapterTitle = target.title,
+                positionMs = 0L,
+                durationMs = target.durationMs.coerceAtLeast(1000L),
+            )
+        }
+        controller?.let { mc ->
+            val mediaItem = MediaItem.Builder()
+                .setMediaId(target.chapterId)
+                .setUri(Uri.fromFile(file))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle("第 ${target.orderIndex} 章 · ${target.title}")
+                        .setAlbumTitle(_state.value.bookTitle)
+                        .build(),
+                )
+                .build()
+            mc.setMediaItem(mediaItem, 0L)
+            mc.setPlaybackSpeed(_state.value.speed)
+            mc.prepare()
+            mc.play()
+        }
+        persistPositionAsync()
+        return true
+    }
+
+    private fun startTicker() {
+        tickerJob?.cancel()
+        tickerJob = scope.launch {
+            while (isActive) {
+                delay(500L)
+                val mc = controller ?: continue
+                if (mc.isPlaying) {
+                    val pos = mc.currentPosition.coerceAtLeast(0L)
+                    val dur = mc.duration.coerceAtLeast(_state.value.durationMs)
+                    _state.update { it.copy(positionMs = pos, durationMs = dur, isPlaying = true) }
+                }
+            }
+        }
+    }
+
+    private fun persistPositionAsync() {
+        val ownerId = currentOwnerId ?: return
+        val s = _state.value
+        val bookId = s.bookId ?: return
+        val chapterId = s.chapterId ?: return
+        scope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            database.bookDao().updateLastListened(bookId, ownerId, chapterId, s.positionMs, now)
+            database.playbackStateDao().savePlaybackState(
+                PlaybackStateEntity(
+                    ownerId = ownerId,
+                    bookId = bookId,
+                    chapterId = chapterId,
+                    positionMs = s.positionMs,
+                    speed = s.speed,
+                    updatedAt = now,
+                ),
+            )
+        }
+    }
+}

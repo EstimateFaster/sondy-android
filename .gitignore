@@ -1,0 +1,29 @@
+# Gradle & build outputs
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+
+# Signing keys & secrets — NEVER commit
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+keystore.properties
+*.env
+.env*
+
+# Android / OS / editor artifacts
+.DS_Store
+captures/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+android-screenshots/

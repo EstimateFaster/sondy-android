@@ -1,0 +1,193 @@
+package sondy.fasite.bluebridge.data.db
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface BookDao {
+    @Query("SELECT * FROM books WHERE ownerId = :ownerId ORDER BY updatedAt DESC")
+    fun observeBooks(ownerId: String): Flow<List<BookEntity>>
+
+    @Query("SELECT * FROM books WHERE bookId = :bookId AND ownerId = :ownerId LIMIT 1")
+    fun observeBook(bookId: String, ownerId: String): Flow<BookEntity?>
+
+    @Query("SELECT * FROM books WHERE bookId = :bookId AND ownerId = :ownerId LIMIT 1")
+    suspend fun getBook(bookId: String, ownerId: String): BookEntity?
+
+    @Query("SELECT * FROM books WHERE ownerId = :ownerId")
+    suspend fun getBooksSync(ownerId: String): List<BookEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBook(book: BookEntity)
+
+    @Update
+    suspend fun updateBook(book: BookEntity)
+
+    @Query("UPDATE books SET title = :title, updatedAt = :updatedAt WHERE bookId = :bookId AND ownerId = :ownerId")
+    suspend fun updateTitle(bookId: String, ownerId: String, title: String, updatedAt: Long)
+
+    @Query("UPDATE books SET coverPalette = :palette, coverLayout = :layout, coverSalt = :salt, coverImagePath = :imagePath, updatedAt = :updatedAt WHERE bookId = :bookId AND ownerId = :ownerId")
+    suspend fun updateCover(
+        bookId: String,
+        ownerId: String,
+        palette: String,
+        layout: String,
+        salt: Int,
+        imagePath: String?,
+        updatedAt: Long,
+    )
+
+    @Query("UPDATE books SET narratorVoiceId = :voiceId, narratorVoiceName = :voiceName, updatedAt = :updatedAt WHERE bookId = :bookId AND ownerId = :ownerId")
+    suspend fun updateNarratorVoice(bookId: String, ownerId: String, voiceId: String, voiceName: String, updatedAt: Long)
+
+    @Query("UPDATE books SET lastListenedChapterId = :chapterId, lastListenedPositionMs = :positionMs, lastListenedAt = :listenedAt, updatedAt = :listenedAt WHERE bookId = :bookId AND ownerId = :ownerId")
+    suspend fun updateLastListened(bookId: String, ownerId: String, chapterId: String, positionMs: Long, listenedAt: Long)
+
+    @Query("DELETE FROM books WHERE bookId = :bookId AND ownerId = :ownerId")
+    suspend fun deleteBook(bookId: String, ownerId: String)
+
+    @Query("DELETE FROM books WHERE ownerId = :ownerId")
+    suspend fun deleteAllBooks(ownerId: String)
+}
+
+@Dao
+interface ChapterDao {
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY orderIndex ASC")
+    fun observeChapters(bookId: String): Flow<List<ChapterEntity>>
+
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY orderIndex ASC")
+    suspend fun getChaptersSync(bookId: String): List<ChapterEntity>
+
+    @Query("SELECT * FROM chapters WHERE chapterId = :chapterId LIMIT 1")
+    suspend fun getChapter(chapterId: String): ChapterEntity?
+
+    @Query("SELECT c.* FROM chapters c INNER JOIN books b ON c.bookId = b.bookId WHERE b.ownerId = :ownerId")
+    suspend fun getAllChaptersForOwner(ownerId: String): List<ChapterEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChapters(chapters: List<ChapterEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChapter(chapter: ChapterEntity)
+
+    @Query("UPDATE chapters SET state = :state, progressPercent = :progress, audioPath = :audioPath, durationMs = :durationMs, engineType = :engineType, errorMessage = :errorMessage WHERE chapterId = :chapterId")
+    suspend fun updateChapterStatus(
+        chapterId: String,
+        state: String,
+        progress: Int,
+        audioPath: String?,
+        durationMs: Long,
+        engineType: String,
+        errorMessage: String?,
+    )
+}
+
+@Dao
+interface TaskDao {
+    @Query("SELECT * FROM tasks WHERE ownerId = :ownerId ORDER BY updatedAt DESC")
+    fun observeTasks(ownerId: String): Flow<List<TaskEntity>>
+
+    @Query("SELECT * FROM tasks WHERE taskId = :taskId LIMIT 1")
+    fun observeTask(taskId: String): Flow<TaskEntity?>
+
+    @Query("SELECT * FROM tasks WHERE bookId = :bookId ORDER BY updatedAt DESC LIMIT 1")
+    fun observeLatestTaskForBook(bookId: String): Flow<TaskEntity?>
+
+    @Query("SELECT * FROM tasks WHERE taskId = :taskId LIMIT 1")
+    suspend fun getTask(taskId: String): TaskEntity?
+
+    @Query("SELECT * FROM tasks WHERE bookId = :bookId AND taskState IN ('QUEUED','RUNNING','PAUSED','WAITING_QUOTA','WAITING_NETWORK','WAITING_ENTITLEMENT')")
+    suspend fun getActiveTasksForBook(bookId: String): List<TaskEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTask(task: TaskEntity)
+
+    @Query("DELETE FROM tasks WHERE ownerId = :ownerId")
+    suspend fun deleteAllTasks(ownerId: String)
+}
+
+@Dao
+interface RoleBindingDao {
+    @Query("SELECT * FROM role_bindings WHERE bookId = :bookId ORDER BY lineCount DESC, roleName ASC")
+    fun observeRoles(bookId: String): Flow<List<RoleBindingEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRoles(roles: List<RoleBindingEntity>)
+
+    @Query("UPDATE role_bindings SET voiceId = :voiceId, voiceName = :voiceName, voiceMeta = :voiceMeta WHERE bindingId = :bindingId")
+    suspend fun updateRoleVoice(bindingId: String, voiceId: String, voiceName: String, voiceMeta: String)
+}
+
+@Dao
+interface ModelProfileDao {
+    @Query("SELECT * FROM model_profiles WHERE ownerId = :ownerId ORDER BY isBuiltin DESC, createdAt ASC")
+    fun observeProfiles(ownerId: String): Flow<List<ModelProfileEntity>>
+
+    @Query("SELECT * FROM model_profiles WHERE ownerId = :ownerId AND kind = :kind ORDER BY isBuiltin DESC, createdAt ASC")
+    suspend fun getProfilesByKind(ownerId: String, kind: String): List<ModelProfileEntity>
+
+    @Query("SELECT * FROM model_profiles WHERE profileId = :profileId LIMIT 1")
+    suspend fun getProfile(profileId: String): ModelProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProfile(profile: ModelProfileEntity)
+
+    @Query("UPDATE model_profiles SET selected = (profileId = :selectedId) WHERE ownerId = :ownerId AND kind = :kind")
+    suspend fun selectProfile(ownerId: String, kind: String, selectedId: String)
+
+    @Query("DELETE FROM model_profiles WHERE profileId = :profileId AND ownerId = :ownerId AND isBuiltin = 0")
+    suspend fun deleteCustomProfile(profileId: String, ownerId: String)
+}
+
+@Dao
+interface PlaybackStateDao {
+    @Query("SELECT * FROM playback_state WHERE ownerId = :ownerId LIMIT 1")
+    fun observePlaybackState(ownerId: String): Flow<PlaybackStateEntity?>
+
+    @Query("SELECT * FROM playback_state WHERE ownerId = :ownerId LIMIT 1")
+    suspend fun getPlaybackState(ownerId: String): PlaybackStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun savePlaybackState(state: PlaybackStateEntity)
+
+    @Query("DELETE FROM playback_state WHERE ownerId = :ownerId")
+    suspend fun clearPlaybackState(ownerId: String)
+}
+
+@Database(
+    entities = [
+        BookEntity::class,
+        ChapterEntity::class,
+        TaskEntity::class,
+        RoleBindingEntity::class,
+        ModelProfileEntity::class,
+        PlaybackStateEntity::class,
+    ],
+    version = 1,
+    exportSchema = true,
+)
+abstract class SondyDatabase : RoomDatabase() {
+    abstract fun bookDao(): BookDao
+    abstract fun chapterDao(): ChapterDao
+    abstract fun taskDao(): TaskDao
+    abstract fun roleBindingDao(): RoleBindingDao
+    abstract fun modelProfileDao(): ModelProfileDao
+    abstract fun playbackStateDao(): PlaybackStateDao
+
+    companion object {
+        fun create(context: Context): SondyDatabase =
+            Room.databaseBuilder(
+                context.applicationContext,
+                SondyDatabase::class.java,
+                "sondy_local.db",
+            ).build()
+    }
+}
