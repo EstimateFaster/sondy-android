@@ -559,7 +559,7 @@ fun LegalDocumentScreen(
             itemsIndexed(document.sections) { index, section ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
-                        verticalAlignment = Alignment.Baseline,
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(

@@ -105,13 +105,17 @@ data class SondyUiState(
         get() = accountBanned || user?.parsedStatus == UserStatus.BANNED
 
     val commerceEnabled: Boolean
-        get() = (appConfig?.features?.commerceEnabled ?: meta?.features?.commerceEnabled ?: false) &&
+        get() = (appConfig?.featureBool("commerceEnabled", meta?.features?.commerceEnabled ?: false)
+            ?: meta?.features?.commerceEnabled
+            ?: false) &&
             !(appConfig?.maintenance?.purchase ?: false) &&
             !(appConfig?.maintenance?.global ?: false) &&
             !isAccountBanned
 
     val builtinGenerationEnabled: Boolean
-        get() = (appConfig?.features?.builtinGenerationEnabled ?: meta?.features?.builtinGenerationEnabled ?: false) &&
+        get() = (appConfig?.featureBool("builtinGenerationEnabled", meta?.features?.builtinGenerationEnabled ?: false)
+            ?: meta?.features?.builtinGenerationEnabled
+            ?: false) &&
             !(appConfig?.maintenance?.global ?: false)
 
     val canCustomModels: Boolean

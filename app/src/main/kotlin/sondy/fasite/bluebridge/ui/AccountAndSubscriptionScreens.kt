@@ -137,7 +137,7 @@ fun ProfileScreen(
                             PlanId.PRO -> BadgeTone.OCHRE
                             PlanId.PLUS -> BadgeTone.ACCENT
                             PlanId.GO -> BadgeTone.OK
-                            PlanId.FREE -> BadgeTone.MUTED
+                            PlanId.FREE, PlanId.UNKNOWN -> BadgeTone.MUTED
                         }
                         SondyBadge(
                             text = plan.displayName,
@@ -471,7 +471,7 @@ private fun PlanOfferTierCard(
         PlanId.GO -> Triple(Color(0xFF286B52), Color(0x18286B52), "松墨苍绿 · 轻量畅听")
         PlanId.PLUS -> Triple(Color(0xFFA65233), Color(0x1AA65233), "暖陶赭金 · 进阶创作")
         PlanId.PRO -> Triple(Color(0xFF9B7634), Color(0x1E9B7634), "黑曜曜金 · 旗舰高配")
-        PlanId.FREE -> Triple(colors.ink2, colors.paper2, "基础免费")
+        PlanId.FREE, PlanId.UNKNOWN -> Triple(colors.ink2, colors.paper2, "基础免费")
     }
     val ctaLabel = when (offer.parsedAction) {
         SubscriptionActionType.UPGRADE -> "补差价升级"

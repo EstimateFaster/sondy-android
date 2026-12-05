@@ -694,7 +694,7 @@ fun SubscriptionTicketCard(
                         PlanId.GO -> CircleShape
                         PlanId.PLUS -> RoundedCornerShape(6.dp)
                         PlanId.PRO -> RoundedCornerShape(2.dp)
-                        PlanId.FREE -> RoundedCornerShape(4.dp)
+                        PlanId.FREE, PlanId.UNKNOWN -> RoundedCornerShape(4.dp)
                     }
                     Box(
                         modifier = Modifier
