@@ -99,8 +99,7 @@ object AppLinkCallbackParser {
         val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return false
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         val host = uri.host?.lowercase() ?: return false
-        return host == "github.com" || host.endsWith(".github.com") ||
-            host == "sondy.fasite.cc" || host == "sondy-staging.fasite.cc"
+        return host == "github.com" || host.endsWith(".github.com") || host == "sondy.fasite.cc"
     }
 
     private fun parseQuery(rawQuery: String?): Map<String, String> {

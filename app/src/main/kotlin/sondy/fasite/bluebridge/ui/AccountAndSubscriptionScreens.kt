@@ -1,5 +1,8 @@
 package sondy.fasite.bluebridge.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -715,6 +718,16 @@ fun UsageQuotaScreen(
             } else {
                 items(windows, key = { it.kind }) { win ->
                     val rem = win.remainingIntPercent
+                    val animatedRem by animateIntAsState(
+                        targetValue = rem,
+                        animationSpec = tween(320, easing = SondyMotion.Emphasized),
+                        label = "quotaPct",
+                    )
+                    val animatedFill by animateFloatAsState(
+                        targetValue = (rem / 100f).coerceIn(0f, 1f),
+                        animationSpec = SondyMotion.snappySpring(),
+                        label = "quotaFill",
+                    )
                     val isBlocked = win.blocked || rem <= 0
                     val isLow = !isBlocked && rem <= 20
                     val barColor = when {
@@ -738,7 +751,7 @@ fun UsageQuotaScreen(
                         }
                         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "$rem",
+                                text = "$animatedRem",
                                 fontFamily = type.serifFamily,
                                 fontSize = 38.sp,
                                 lineHeight = 40.sp,
@@ -760,7 +773,7 @@ fun UsageQuotaScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth((rem / 100f).coerceIn(0f, 1f))
+                                    .fillMaxWidth(animatedFill)
                                     .fillMaxHeight()
                                     .background(barColor),
                             )

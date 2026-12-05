@@ -46,19 +46,18 @@ jobs:
           fi
 
       - name: Run JVM & Contract Unit Tests
-        run: ./gradlew :engine-contract:test :core-network:testDebugUnitTest :core-data:testDebugUnitTest :app:testProdDebugUnitTest :app:testStagingDebugUnitTest --stacktrace
+        run: ./gradlew :engine-contract:test :core-network:testDebugUnitTest :core-data:testDebugUnitTest :app:testDebugUnitTest --stacktrace
 
       - name: Run Android Lint
-        run: ./gradlew :app:lintProdDebug :core-network:lintDebug :core-data:lintDebug --stacktrace
+        run: ./gradlew :app:lintDebug :core-network:lintDebug :core-data:lintDebug --stacktrace
 
-      - name: Assemble Debug APKs (Prod & Staging)
-        run: ./gradlew :app:assembleProdDebug :app:assembleStagingDebug --stacktrace
+      - name: Assemble Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Compute Debug APK Checksums
         run: |
           mkdir -p build/ci-artifacts
-          cp app/build/outputs/apk/prod/debug/app-prod-debug.apk build/ci-artifacts/sondy-prod-debug.apk
-          cp app/build/outputs/apk/staging/debug/app-staging-debug.apk build/ci-artifacts/sondy-staging-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk build/ci-artifacts/sondy-debug.apk
           (cd build/ci-artifacts && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Upload Test Reports

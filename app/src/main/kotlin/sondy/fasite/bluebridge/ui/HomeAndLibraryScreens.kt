@@ -1,5 +1,13 @@
 package sondy.fasite.bluebridge.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,15 +27,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sondy.fasite.bluebridge.BookWithChapters
 import sondy.fasite.bluebridge.BuildConfig
 import sondy.fasite.bluebridge.SondyUiState
+import sondy.fasite.bluebridge.data.cover.CoverGenerator
 import sondy.fasite.bluebridge.data.prefs.LibraryViewMode
 import sondy.fasite.bluebridge.designsystem.*
 import sondy.fasite.bluebridge.engine.GenerationStage
@@ -35,6 +47,7 @@ import sondy.fasite.bluebridge.engine.TaskState
 import sondy.fasite.bluebridge.network.ServerClock
 import sondy.fasite.bluebridge.network.dto.QuotaWindowKind
 import sondy.fasite.bluebridge.player.PlayerUiState
+import java.util.Calendar
 
 @Composable
 fun HomeScreen(
@@ -52,11 +65,21 @@ fun HomeScreen(
     onTogglePlayer: () -> Unit,
     onOpenLibraryTab: () -> Unit,
     onOpenAnnouncements: () -> Unit,
+    onOpenVoices: () -> Unit = {},
+    onOpenSubscription: () -> Unit = {},
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     val exhausted = uiState.exhaustedQuotaWindows
     val low = uiState.lowQuotaWindows
+    val timeGreeting = remember {
+        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+            in 5..11 -> "晨间听书"
+            in 12..17 -> "午后有声时光"
+            in 18..22 -> "晚间有声剧场"
+            else -> "深夜轻听"
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -78,7 +101,14 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SondyWordmark(width = 78.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SondyWordmark(width = 78.dp)
+                    Text(
+                        text = timeGreeting,
+                        style = type.caption.copy(fontSize = 11.5.sp),
+                        color = colors.ink3,
+                    )
+                }
                 when {
                     exhausted.isNotEmpty() -> {
                         Surface(
@@ -157,27 +187,156 @@ fun HomeScreen(
             }
         }
 
-        // Empty State when user has zero local books
+        // Rich Editorial Empty State when user has zero local books
         if (uiState.books.isEmpty()) {
             item {
-                Spacer(Modifier.height(48.dp))
-                SondyEmptyState(
-                    title = "还没有作品",
-                    body = "导入一本 TXT，生成第一部多角色有声书。",
-                ) {
-                    SondyButton(
-                        text = "导入小说",
-                        onClick = onOpenImport,
-                        style = ButtonStyle.ACCENT,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (BuildConfig.ENABLE_DEBUG_TOOLS) {
+                SondyRevealBlock(delayMillis = 30) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        // Decorative fanned miniature Resonance hardcover trio
+                        val previewLeft = remember { CoverGenerator.pickCover("雨夜书店", 0) }
+                        val previewCenter = remember { CoverGenerator.pickCover("雾港来信", 2) }
+                        val previewRight = remember { CoverGenerator.pickCover("长明灯", 5) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(164.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SondyBookCover(
+                                title = "雨夜书店",
+                                cover = previewLeft,
+                                modifier = Modifier
+                                    .width(86.dp)
+                                    .graphicsLayer {
+                                        translationX = -150f
+                                        translationY = 18f
+                                        rotationZ = -9f
+                                        alpha = 0.88f
+                                    },
+                            )
+                            SondyBookCover(
+                                title = "长明灯",
+                                cover = previewRight,
+                                modifier = Modifier
+                                    .width(86.dp)
+                                    .graphicsLayer {
+                                        translationX = 150f
+                                        translationY = 18f
+                                        rotationZ = 9f
+                                        alpha = 0.88f
+                                    },
+                            )
+                            SondyBookCover(
+                                title = "雾港来信",
+                                cover = previewCenter,
+                                modifier = Modifier.width(98.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(22.dp))
+                        Text(
+                            text = "开始你的第一部有声书",
+                            fontFamily = type.serifFamily,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.ink,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "导入任意本地 TXT 小说，智能分章并配置专属封面与配音角色，所有作品仅保留在本机。",
+                            style = type.sub,
+                            color = colors.ink3,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 310.dp),
+                        )
+                        Spacer(Modifier.height(24.dp))
                         SondyButton(
-                            text = "载入调试测试样本",
-                            onClick = onLoadDebugSample,
-                            style = ButtonStyle.GHOST,
+                            text = "导入小说 TXT",
+                            icon = SondyIconName.Plus,
+                            onClick = onOpenImport,
+                            style = ButtonStyle.ACCENT,
+                            height = 52.dp,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (BuildConfig.ENABLE_DEBUG_TOOLS) {
+                            Spacer(Modifier.height(10.dp))
+                            SondyButton(
+                                text = "载入调试测试样本",
+                                onClick = onLoadDebugSample,
+                                style = ButtonStyle.GHOST,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Spacer(Modifier.height(22.dp))
+                        // Quick-explore 2-column discovery cards
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.line),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .sondyBouncyClick { onOpenVoices() },
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.accentSoft),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        SondyIcon(SondyIconName.Mic, size = 17.dp, tint = colors.accent)
+                                    }
+                                    Text("精选音色", style = type.head.copy(fontSize = 15.sp), color = colors.ink)
+                                    Text(
+                                        text = if (uiState.voices.isNotEmpty()) "${uiState.voices.size} 款可试听" else "探索角色声线",
+                                        style = type.caption,
+                                        color = colors.ink3,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.line),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .sondyBouncyClick { onOpenSubscription() },
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.paper2),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        SondyIcon(SondyIconName.Star, size = 17.dp, tint = colors.ink2)
+                                    }
+                                    Text(
+                                        text = uiState.subscription?.parsedPlan?.displayName ?: "Free",
+                                        style = type.head.copy(fontSize = 15.sp),
+                                        color = colors.ink,
+                                    )
+                                    Text("订阅与三段额度", style = type.caption, color = colors.ink3)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -220,15 +379,26 @@ fun HomeScreen(
                         val durMs = (if (isActiveTrack) playerState.durationMs else chap.durationMs).coerceAtLeast(1000L)
                         val progress = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
 
+                        val coverTint = Color(listeningBook.coverSpec.palette.bgHex)
                         Surface(
-                            onClick = { onOpenPlayer(listeningBook.book.bookId) },
                             shape = RoundedCornerShape(20.dp),
                             color = colors.surface,
                             border = BorderStroke(1.dp, colors.line),
+                            modifier = Modifier.sondyBouncyClick(pressedScale = 0.975f) {
+                                onOpenPlayer(listeningBook.book.bookId)
+                            },
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colors = listOf(
+                                                coverTint.copy(alpha = if (colors.isDark) 0.16f else 0.09f),
+                                                Color.Transparent,
+                                            ),
+                                        ),
+                                    )
                                     .padding(13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -482,7 +652,7 @@ private fun ShelfBookCard(
     Column(
         modifier = Modifier
             .width(132.dp)
-            .clickable { onClick() },
+            .sondyBouncyClick(pressedScale = 0.955f) { onClick() },
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             SondyBookCover(
@@ -654,16 +824,18 @@ fun LibraryScreen(
             return
         }
 
-        if (searchOpen) {
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("搜索书名或作者", style = type.sub, color = colors.ink4) },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
+        AnimatedVisibility(visible = searchOpen) {
+            Column {
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索书名或作者", style = type.sub, color = colors.ink4) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -731,80 +903,95 @@ fun LibraryScreen(
             return
         }
 
-        if (uiState.prefs.libraryViewMode == LibraryViewMode.GRID) {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = bottomPad),
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-            ) {
-                items(filtered, key = { it.book.bookId }) { item ->
-                    Column(modifier = Modifier.clickable { onOpenBook(item.book.bookId) }) {
-                        SondyBookCover(
-                            title = item.book.title,
-                            author = item.book.author,
-                            cover = item.coverSpec,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = item.book.title,
-                            fontFamily = type.serifFamily,
-                            fontSize = 16.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${item.doneCount} / ${item.totalCount} 章",
-                            style = type.caption,
-                            color = colors.ink3,
-                        )
-                    }
-                }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = bottomPad),
-            ) {
-                items(filtered, key = { it.book.bookId }) { item ->
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenBook(item.book.bookId) }
-                                .padding(vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        AnimatedContent(
+            targetState = uiState.prefs.libraryViewMode,
+            transitionSpec = {
+                (fadeIn(tween(190, easing = SondyMotion.Emphasized)) +
+                    scaleIn(tween(190, easing = SondyMotion.Emphasized), initialScale = 0.98f))
+                    .togetherWith(fadeOut(tween(130)))
+            },
+            modifier = Modifier.weight(1f),
+            label = "libraryViewMode",
+        ) { mode ->
+            if (mode == LibraryViewMode.GRID) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = bottomPad),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(22.dp),
+                ) {
+                    items(filtered, key = { it.book.bookId }) { item ->
+                        Column(
+                            modifier = Modifier.sondyBouncyClick(pressedScale = 0.96f) {
+                                onOpenBook(item.book.bookId)
+                            },
                         ) {
                             SondyBookCover(
                                 title = item.book.title,
+                                author = item.book.author,
                                 cover = item.coverSpec,
-                                modifier = Modifier.width(50.dp),
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.book.title,
-                                    fontFamily = type.serifFamily,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = "${item.doneCount} / ${item.totalCount} 章 · ${formatCharCount(item.book.charCount)}",
-                                    style = type.caption,
-                                    color = colors.ink3,
-                                )
-                            }
-                            SondyIcon(SondyIconName.Chevron, size = 18.dp, tint = colors.ink4)
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = item.book.title,
+                                fontFamily = type.serifFamily,
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${item.doneCount} / ${item.totalCount} 章",
+                                style = type.caption,
+                                color = colors.ink3,
+                            )
                         }
-                        HorizontalDivider(color = colors.line)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = bottomPad),
+                ) {
+                    items(filtered, key = { it.book.bookId }) { item ->
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .sondyBouncyClick(pressedScale = 0.985f) { onOpenBook(item.book.bookId) }
+                                    .padding(vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                SondyBookCover(
+                                    title = item.book.title,
+                                    cover = item.coverSpec,
+                                    modifier = Modifier.width(50.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.book.title,
+                                        fontFamily = type.serifFamily,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = "${item.doneCount} / ${item.totalCount} 章 · ${formatCharCount(item.book.charCount)}",
+                                        style = type.caption,
+                                        color = colors.ink3,
+                                    )
+                                }
+                                SondyIcon(SondyIconName.Chevron, size = 18.dp, tint = colors.ink4)
+                            }
+                            HorizontalDivider(color = colors.line)
+                        }
                     }
                 }
             }

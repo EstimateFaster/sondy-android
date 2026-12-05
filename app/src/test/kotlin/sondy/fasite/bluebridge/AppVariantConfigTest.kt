@@ -11,16 +11,12 @@ import sondy.fasite.bluebridge.engine.EngineType
 class AppVariantConfigTest {
 
     @Test
-    fun baseUrlAndAppLinkAreHttpsAndMatchFlavor() {
+    fun baseUrlAndAppLinkAreHttpsAndMatchProduction() {
         assertTrue(BuildConfig.CLOUD_BASE_URL.startsWith("https://"))
         assertEquals("/app/auth/callback", BuildConfig.APP_LINK_PATH)
-        if (BuildConfig.ENV_NAME == "production") {
-            assertEquals("https://sondy.fasite.cc", BuildConfig.CLOUD_BASE_URL)
-            assertEquals("sondy.fasite.cc", BuildConfig.APP_LINK_HOST)
-        } else {
-            assertEquals("https://sondy-staging.fasite.cc", BuildConfig.CLOUD_BASE_URL)
-            assertEquals("sondy-staging.fasite.cc", BuildConfig.APP_LINK_HOST)
-        }
+        assertEquals("production", BuildConfig.ENV_NAME)
+        assertEquals("https://sondy.fasite.cc", BuildConfig.CLOUD_BASE_URL)
+        assertEquals("sondy.fasite.cc", BuildConfig.APP_LINK_HOST)
     }
 
     @Test

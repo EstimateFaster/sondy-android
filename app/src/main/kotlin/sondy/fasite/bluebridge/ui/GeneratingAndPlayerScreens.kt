@@ -1,10 +1,19 @@
 package sondy.fasite.bluebridge.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,13 +25,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import sondy.fasite.bluebridge.BookWithChapters
 import sondy.fasite.bluebridge.data.db.RoleBindingEntity
 import sondy.fasite.bluebridge.designsystem.*
@@ -83,7 +98,12 @@ fun GeneratingTaskScreen(
 
         val stage = task.stage?.let { runCatching { GenerationStage.valueOf(it) }.getOrNull() } ?: GenerationStage.ANALYZE_TEXT
         val progress = task.progressFraction ?: if (task.totalChapters > 0) task.completedChapters.toFloat() / task.totalChapters else 0f
-        val pct = (progress * 100f).toInt().coerceIn(0, 100)
+        val targetPct = (progress * 100f).toInt().coerceIn(0, 100)
+        val pct by animateIntAsState(
+            targetValue = targetPct,
+            animationSpec = tween(260, easing = SondyMotion.Emphasized),
+            label = "genPct",
+        )
 
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -546,24 +566,89 @@ fun FullPlayerScreen(
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showSleepSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
 
     val ambientColor = playerState.cover?.let { Color(it.palette.bgHex) } ?: colors.accent
-    val coverScale by animateFloatAsState(if (playerState.isPlaying) 1f else 0.95f, label = "coverScale")
+    val coverScale by animateFloatAsState(
+        targetValue = if (playerState.isPlaying) 1f else 0.91f,
+        animationSpec = SondyMotion.bouncySpring(),
+        label = "coverScale",
+    )
+    val playBtnRadius by animateDpAsState(
+        targetValue = if (playerState.isPlaying) 22.dp else 34.dp,
+        animationSpec = SondyMotion.bouncySpring(),
+        label = "playBtnRadius",
+    )
+    val breatheTransition = rememberInfiniteTransition(label = "playerGlow")
+    val glowPulse by breatheTransition.animateFloat(
+        initialValue = 0.18f,
+        targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "glowPulse",
+    )
+    val activeGlowAlpha = if (playerState.isPlaying) glowPulse else 0.16f
+
+    // Interactive pull-down-to-dismiss gesture (半预测下滑收起播放器)
+    val dragOffsetY = remember { Animatable(0f) }
+    val dragProgress = (dragOffsetY.value / 360f).coerceIn(0f, 1f)
+    val dragScale = 1f - (0.08f * dragProgress)
+    val dragCorner = (30f * dragProgress).dp
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = dragOffsetY.value
+                scaleX = dragScale
+                scaleY = dragScale
+            }
+            .then(
+                if (dragProgress > 0.01f) {
+                    Modifier
+                        .shadow(16.dp, RoundedCornerShape(dragCorner), clip = false)
+                        .clip(RoundedCornerShape(dragCorner))
+                } else {
+                    Modifier
+                },
+            )
             .background(colors.paper)
             .background(
                 Brush.verticalGradient(
-                    0f to ambientColor.copy(alpha = 0.22f),
-                    0.35f to ambientColor.copy(alpha = 0.07f),
-                    0.62f to Color.Transparent,
+                    0f to ambientColor.copy(alpha = activeGlowAlpha),
+                    0.38f to ambientColor.copy(alpha = activeGlowAlpha * 0.32f),
+                    0.66f to Color.Transparent,
                 ),
-            ),
+            )
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onVerticalDrag = { _, dragAmount ->
+                        val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                        scope.launch { dragOffsetY.snapTo(next) }
+                    },
+                    onDragEnd = {
+                        if (dragOffsetY.value > 140f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDismiss()
+                        } else {
+                            scope.launch {
+                                dragOffsetY.animateTo(0f, animationSpec = SondyMotion.bouncySpring())
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            dragOffsetY.animateTo(0f, animationSpec = SondyMotion.bouncySpring())
+                        }
+                    },
+                )
+            },
     ) {
         Column(
             modifier = Modifier
@@ -693,25 +778,39 @@ fun FullPlayerScreen(
             }
             Spacer(Modifier.height(14.dp))
 
-            // Primary Transport Row
+            // Primary Transport Row (M3 Expressive morphing play button + crisp haptics)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onPrevChapter, modifier = Modifier.size(46.dp)) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPrevChapter()
+                    },
+                    modifier = Modifier.size(46.dp),
+                ) {
                     SondyIcon(SondyIconName.Prev, size = 22.dp, tint = colors.ink)
                 }
-                IconButton(onClick = { onSeekBy(-15_000L) }, modifier = Modifier.size(46.dp)) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSeekBy(-15_000L)
+                    },
+                    modifier = Modifier.size(46.dp),
+                ) {
                     SondyIcon(SondyIconName.Rewind, size = 24.dp, tint = colors.ink2)
                 }
                 val playBg = if (colors.isDark) colors.accent else colors.ink
                 val playFg = if (colors.isDark) colors.accentInk else colors.paper
                 Surface(
-                    onClick = onTogglePlay,
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(playBtnRadius),
                     color = playBg,
-                    modifier = Modifier.size(68.dp),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .size(68.dp)
+                        .sondyBouncyClick(pressedScale = 0.90f) { onTogglePlay() },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         SondyIcon(
@@ -721,10 +820,22 @@ fun FullPlayerScreen(
                         )
                     }
                 }
-                IconButton(onClick = { onSeekBy(30_000L) }, modifier = Modifier.size(46.dp)) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSeekBy(30_000L)
+                    },
+                    modifier = Modifier.size(46.dp),
+                ) {
                     SondyIcon(SondyIconName.Forward, size = 24.dp, tint = colors.ink2)
                 }
-                IconButton(onClick = onNextChapter, modifier = Modifier.size(46.dp)) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onNextChapter()
+                    },
+                    modifier = Modifier.size(46.dp),
+                ) {
                     SondyIcon(SondyIconName.Next, size = 22.dp, tint = colors.ink)
                 }
             }

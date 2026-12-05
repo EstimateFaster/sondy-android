@@ -1,11 +1,14 @@
 package sondy.fasite.bluebridge.designsystem
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -28,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -38,8 +42,11 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -106,6 +113,7 @@ fun SondyBookCover(
     BoxWithConstraints(
         modifier = modifier
             .aspectRatio(aspectRatio)
+            .shadow(elevation = 3.dp, shape = shape, clip = false)
             .clip(shape)
             .background(bg)
             .semantics { contentDescription = "《$safeTitle》封面" },
@@ -419,6 +427,27 @@ fun SondyBookCover(
                 }
             }
         }
+
+        // Tactile printed hardcover spine crease & paper-edge highlight
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(0.11f)
+                .align(Alignment.CenterStart)
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to Color.Black.copy(alpha = 0.16f),
+                        0.28f to Color.White.copy(alpha = 0.14f),
+                        0.55f to Color.Black.copy(alpha = 0.06f),
+                        1.0f to Color.Transparent,
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(0.75.dp, Color.White.copy(alpha = 0.12f), shape),
+        )
     }
 }
 
@@ -517,8 +546,24 @@ fun SubscriptionTicketCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .shadow(elevation = if (isActive) 8.dp else 2.dp, shape = RoundedCornerShape(SondyDimens.RadiusLg), clip = false)
             .clip(RoundedCornerShape(SondyDimens.RadiusLg))
             .background(cardBg)
+            .then(
+                if (isActive) {
+                    Modifier.background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                colors.panelAccent.copy(alpha = 0.12f),
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.05f),
+                            ),
+                        ),
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .border(1.dp, borderColor, RoundedCornerShape(SondyDimens.RadiusLg)),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -704,6 +749,8 @@ fun SondyFloatingDock(
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
+    val haptic = LocalHapticFeedback.current
+    val selectedIndex = MainTab.entries.indexOf(currentTab).coerceAtLeast(0)
 
     Box(
         modifier = modifier
@@ -726,67 +773,112 @@ fun SondyFloatingDock(
                     .weight(1f)
                     .height(SondyDimens.DockHeight),
                 shape = CircleShape,
-                color = colors.surface2.copy(alpha = 0.95f),
+                color = colors.surface2.copy(alpha = 0.96f),
                 border = BorderStroke(1.dp, colors.line),
-                shadowElevation = 6.dp,
+                shadowElevation = 8.dp,
             ) {
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                 ) {
-                    MainTab.entries.forEach { tab ->
-                        val selected = tab == currentTab
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Tab) { onSelectTab(tab) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                    val slotWidth = maxWidth / MainTab.entries.size
+                    val pillOffset by animateDpAsState(
+                        targetValue = slotWidth * selectedIndex,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 430f),
+                        label = "dockPillOffset",
+                    )
+
+                    // Smooth sliding capsule indicator
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pillOffset)
+                            .width(slotWidth)
+                            .fillMaxHeight()
+                            .padding(horizontal = 2.dp)
+                            .clip(CircleShape)
+                            .background(colors.accentSoft),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = tab == currentTab
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (selected) 1.09f else 0.96f,
+                                animationSpec = SondyMotion.bouncySpring(),
+                                label = "tabIconScale",
+                            )
+                            val tintColor by animateColorAsState(
+                                targetValue = if (selected) colors.accent else colors.ink3,
+                                animationSpec = tween(160),
+                                label = "tabTint",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        role = Role.Tab,
+                                    ) {
+                                        if (!selected) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        onSelectTab(tab)
+                                    },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(52.dp)
-                                        .height(28.dp)
-                                        .clip(CircleShape)
-                                        .background(if (selected) colors.accentSoft else Color.Transparent),
-                                    contentAlignment = Alignment.Center,
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     SondyIcon(
                                         name = tab.icon,
                                         size = 21.dp,
-                                        tint = if (selected) colors.accent else colors.ink3,
+                                        tint = tintColor,
+                                        modifier = Modifier.scale(iconScale),
+                                    )
+                                    Text(
+                                        text = tab.label,
+                                        fontFamily = type.sansFamily,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = tintColor,
                                     )
                                 }
-                                Text(
-                                    text = tab.label,
-                                    fontFamily = type.sansFamily,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) colors.accent else colors.ink3,
-                                )
                             }
                         }
                     }
                 }
             }
 
-            // Detached squircle FAB (60dp, 20dp radius)
+            // Detached squircle FAB (60dp, 20dp radius) with bouncy press & subtle twist
             val fabInteraction = remember { MutableInteractionSource() }
             val fabPressed by fabInteraction.collectIsPressedAsState()
-            val fabScale by animateFloatAsState(if (fabPressed) 0.93f else 1f, label = "fabScale")
+            val fabScale by animateFloatAsState(
+                targetValue = if (fabPressed) 0.90f else 1f,
+                animationSpec = SondyMotion.bouncySpring(),
+                label = "fabScale",
+            )
+            val fabRotation by animateFloatAsState(
+                targetValue = if (fabPressed) 14f else 0f,
+                animationSpec = SondyMotion.bouncySpring(),
+                label = "fabRot",
+            )
             Surface(
-                onClick = onCreateClick,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCreateClick()
+                },
                 interactionSource = fabInteraction,
                 shape = RoundedCornerShape(20.dp),
                 color = colors.accent,
-                shadowElevation = 8.dp,
+                shadowElevation = 9.dp,
                 modifier = Modifier
                     .size(SondyDimens.FabSize)
                     .scale(fabScale)
@@ -797,7 +889,8 @@ fun SondyFloatingDock(
                         name = SondyIconName.Plus,
                         size = 23.dp,
                         tint = colors.accentInk,
-                        strokeWidth = 1.9f,
+                        strokeWidth = 1.95f,
+                        modifier = Modifier.graphicsLayer { rotationZ = fabRotation },
                     )
                 }
             }
@@ -806,7 +899,7 @@ fun SondyFloatingDock(
 }
 
 /**
- * Floating Mini-Player (60dp height, 18dp radius, swipe left/right to skip chapters).
+ * Floating Mini-Player (60dp height, 18dp radius, tactile horizontal rubber-band swipe to skip chapters).
  * Shown ONLY on Library (above dock) and Book Detail (standalone at bottom).
  */
 @Composable
@@ -824,18 +917,36 @@ fun SondyMiniPlayer(
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
+    val haptic = LocalHapticFeedback.current
     var dragAccum by remember { mutableFloatStateOf(0f) }
+    val visualDragX by animateFloatAsState(
+        targetValue = (dragAccum * 0.28f).coerceIn(-44f, 44f),
+        animationSpec = SondyMotion.snappySpring(),
+        label = "miniDragX",
+    )
+    val smoothProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(220, easing = SondyMotion.Emphasized),
+        label = "miniProgress",
+    )
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .height(SondyDimens.MiniPlayerHeight)
+            .graphicsLayer { translationX = visualDragX }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragEnd = {
                         when {
-                            dragAccum < -90f -> onNext()
-                            dragAccum > 90f -> onPrevious()
+                            dragAccum < -85f -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onNext()
+                            }
+                            dragAccum > 85f -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPrevious()
+                            }
                         }
                         dragAccum = 0f
                     },
@@ -843,11 +954,11 @@ fun SondyMiniPlayer(
                     onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
                 )
             }
-            .clickable { onOpenPlayer() },
+            .sondyBouncyClick(pressedScale = 0.975f) { onOpenPlayer() },
         shape = RoundedCornerShape(18.dp),
-        color = colors.surface2.copy(alpha = 0.96f),
+        color = colors.surface2.copy(alpha = 0.97f),
         border = BorderStroke(1.dp, colors.line),
-        shadowElevation = 8.dp,
+        shadowElevation = 9.dp,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -863,15 +974,24 @@ fun SondyMiniPlayer(
                     modifier = Modifier.width(34.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = bookTitle,
-                        fontFamily = type.serifFamily,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = bookTitle,
+                            fontFamily = type.serifFamily,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isPlaying) {
+                            AudioEqualizerBars(color = colors.accent)
+                        }
+                    }
                     Text(
                         text = chapterLabel,
                         style = type.caption,
@@ -884,13 +1004,14 @@ fun SondyMiniPlayer(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button) { onTogglePlay() }
+                        .background(colors.paper2.copy(alpha = 0.7f))
+                        .sondyBouncyClick(pressedScale = 0.88f, role = Role.Button) { onTogglePlay() }
                         .semantics { contentDescription = if (isPlaying) "暂停播放" else "继续播放" },
                     contentAlignment = Alignment.Center,
                 ) {
                     SondyIcon(
                         name = if (isPlaying) SondyIconName.Pause else SondyIconName.Play,
-                        size = 20.dp,
+                        size = 19.dp,
                         tint = colors.ink,
                     )
                 }
@@ -907,7 +1028,7 @@ fun SondyMiniPlayer(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .fillMaxWidth(smoothProgress)
                         .fillMaxHeight()
                         .background(colors.accent),
                 )
@@ -933,7 +1054,12 @@ fun SondyButton(
     val type = SondyTheme.typography
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed && enabled) 0.975f else 1f, label = "btnScale")
+    val haptic = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.96f else 1f,
+        animationSpec = SondyMotion.bouncySpring(),
+        label = "btnScale",
+    )
 
     val (bg, fg, border) = when (style) {
         ButtonStyle.PRIMARY -> Triple(colors.ink, colors.paper, null)
@@ -944,7 +1070,12 @@ fun SondyButton(
     }
 
     Surface(
-        onClick = { if (enabled && !loading) onClick() },
+        onClick = {
+            if (enabled && !loading) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+        },
         enabled = enabled && !loading,
         interactionSource = interaction,
         shape = CircleShape,
@@ -1036,13 +1167,14 @@ fun SondyTopBar(
         if (onBack != null) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
-                    .clickable(role = Role.Button) { onBack() }
+                    .background(colors.paper2.copy(alpha = 0.55f))
+                    .sondyBouncyClick(pressedScale = 0.88f, role = Role.Button) { onBack() }
                     .semantics { contentDescription = "返回" },
                 contentAlignment = Alignment.Center,
             ) {
-                SondyIcon(name = SondyIconName.Back, size = 21.dp, tint = colors.ink)
+                SondyIcon(name = SondyIconName.Back, size = 20.dp, tint = colors.ink)
             }
         } else {
             Spacer(Modifier.width(8.dp))

@@ -4,8 +4,11 @@ import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -82,7 +85,7 @@ fun SondyAppRoot(
     var showSplash by remember { mutableStateOf(true) }
     LaunchedEffect(uiState.isBooting) {
         if (!uiState.isBooting) {
-            delay(650L)
+            delay(280L)
             showSplash = false
         }
     }
@@ -175,12 +178,13 @@ fun SondyAppRoot(
                 )
             }
 
-            // Toast Pill Overlay
+            // Toast Pill Overlay (snappy rise + fade)
             val colors = SondyTheme.colors
             AnimatedVisibility(
                 visible = uiState.toastMessage != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(150, easing = SondyMotion.Emphasized)) +
+                    slideInVertically(tween(200, easing = SondyMotion.ExpressiveSnap)) { it / 2 },
+                exit = fadeOut(tween(140)) + slideOutVertically(tween(150)) { it / 3 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -241,12 +245,60 @@ private fun SignedInScaffold(
     val showMiniPlayer = playerState.hasActiveTrack && playerState.cover != null &&
         (currentRoute == SondyRoutes.LIBRARY || currentRoute.startsWith("book/"))
 
+    val isTabRoute: (String?) -> Boolean = { r ->
+        r == SondyRoutes.HOME || r == SondyRoutes.LIBRARY || r == SondyRoutes.PROFILE
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        NavHost(
-            navController = navController,
-            startDestination = SondyRoutes.HOME,
-            modifier = Modifier.fillMaxSize(),
+        SondyPredictiveBackContainer(
+            enabled = currentTab == null && navController.previousBackStackEntry != null,
+            onBack = {
+                if (currentRoute == SondyRoutes.CHECKOUT) {
+                    viewModel.clearCheckout()
+                }
+                navController.popBackStack()
+            },
         ) {
+            NavHost(
+                navController = navController,
+                startDestination = SondyRoutes.HOME,
+                modifier = Modifier.fillMaxSize(),
+                enterTransition = {
+                    val target = targetState.destination.route
+                    val initial = initialState.destination.route
+                    when {
+                        target == SondyRoutes.PLAYER -> SondyMotion.modalEnter()
+                        isTabRoute(initial) && isTabRoute(target) -> SondyMotion.tabEnter()
+                        else -> SondyMotion.pushEnter()
+                    }
+                },
+                exitTransition = {
+                    val target = targetState.destination.route
+                    val initial = initialState.destination.route
+                    when {
+                        target == SondyRoutes.PLAYER -> SondyMotion.pushExit()
+                        isTabRoute(initial) && isTabRoute(target) -> SondyMotion.tabExit()
+                        else -> SondyMotion.pushExit()
+                    }
+                },
+                popEnterTransition = {
+                    val initial = initialState.destination.route
+                    val target = targetState.destination.route
+                    when {
+                        isTabRoute(initial) && isTabRoute(target) -> SondyMotion.tabEnter()
+                        else -> SondyMotion.popEnter()
+                    }
+                },
+                popExitTransition = {
+                    val initial = initialState.destination.route
+                    val target = targetState.destination.route
+                    when {
+                        initial == SondyRoutes.PLAYER -> SondyMotion.modalExit()
+                        isTabRoute(initial) && isTabRoute(target) -> SondyMotion.tabExit()
+                        else -> SondyMotion.popExit()
+                    }
+                },
+            ) {
             composable(SondyRoutes.HOME) {
                 HomeScreen(
                     uiState = uiState,
@@ -277,6 +329,8 @@ private fun SignedInScaffold(
                         }
                     },
                     onOpenAnnouncements = { navController.navigate(SondyRoutes.ANNOUNCEMENTS) },
+                    onOpenVoices = { navController.navigate(SondyRoutes.VOICES) },
+                    onOpenSubscription = { navController.navigate(SondyRoutes.SUBSCRIPTION) },
                 )
             }
 
@@ -604,35 +658,49 @@ private fun SignedInScaffold(
                 )
             }
         }
-
-        // Mini-Player (Library stacked above dock; Book Detail standalone at bottom)
-        if (showMiniPlayer) {
-            SondyMiniPlayer(
-                bookTitle = playerState.bookTitle,
-                chapterLabel = "第 ${playerState.chapterIndex} 章 · ${playerState.chapterTitle}",
-                cover = playerState.cover!!,
-                isPlaying = playerState.isPlaying,
-                progress = playerState.progress,
-                onOpenPlayer = { navController.navigate(SondyRoutes.PLAYER) },
-                onTogglePlay = { app.audioPlayer.togglePlayPause() },
-                onPrevious = {
-                    if (app.audioPlayer.previousChapter()) viewModel.showToast("上一章")
-                },
-                onNext = {
-                    if (app.audioPlayer.nextChapter()) viewModel.showToast("下一章")
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = if (showDock) 86.dp else 16.dp),
-            )
         }
 
-        // Floating M3 Expressive Dock (Home / Library / Profile tabs only)
-        if (showDock && currentTab != null) {
+        // Mini-Player (smooth animated entrance/exit)
+        AnimatedVisibility(
+            visible = showMiniPlayer,
+            enter = SondyMotion.dockEnter(),
+            exit = SondyMotion.dockExit(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = if (showDock) 86.dp else 16.dp),
+        ) {
+            playerState.cover?.let { activeCover ->
+                SondyMiniPlayer(
+                    bookTitle = playerState.bookTitle,
+                    chapterLabel = "第 ${playerState.chapterIndex} 章 · ${playerState.chapterTitle}",
+                    cover = activeCover,
+                    isPlaying = playerState.isPlaying,
+                    progress = playerState.progress,
+                    onOpenPlayer = { navController.navigate(SondyRoutes.PLAYER) },
+                    onTogglePlay = { app.audioPlayer.togglePlayPause() },
+                    onPrevious = {
+                        if (app.audioPlayer.previousChapter()) viewModel.showToast("上一章")
+                    },
+                    onNext = {
+                        if (app.audioPlayer.nextChapter()) viewModel.showToast("下一章")
+                    },
+                )
+            }
+        }
+
+        // Floating M3 Expressive Dock (smooth spring entrance/exit on root tabs)
+        var lastKnownTab by remember { mutableStateOf(MainTab.HOME) }
+        if (currentTab != null) lastKnownTab = currentTab
+        AnimatedVisibility(
+            visible = showDock && currentTab != null,
+            enter = SondyMotion.dockEnter(),
+            exit = SondyMotion.dockExit(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             SondyFloatingDock(
-                currentTab = currentTab,
+                currentTab = lastKnownTab,
                 onSelectTab = { tab ->
                     navController.navigate(tab.route) {
                         popUpTo(SondyRoutes.HOME) { saveState = true }
@@ -641,7 +709,6 @@ private fun SignedInScaffold(
                     }
                 },
                 onCreateClick = { navController.navigate(SondyRoutes.IMPORT) },
-                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
     }

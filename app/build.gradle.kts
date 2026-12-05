@@ -13,8 +13,15 @@ android {
         applicationId = "sondy.fasite.bluebridge"
         minSdk = 31
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.0-foundation.2"
+        versionCode = 3
+        versionName = "0.2.0-preview.1"
+
+        buildConfigField("String", "CLOUD_BASE_URL", "\"https://sondy.fasite.cc\"")
+        buildConfigField("String", "APP_LINK_HOST", "\"sondy.fasite.cc\"")
+        buildConfigField("String", "APP_LINK_PATH", "\"/app/auth/callback\"")
+        buildConfigField("String", "ENV_NAME", "\"production\"")
+        manifestPlaceholders["appLinkHost"] = "sondy.fasite.cc"
+        manifestPlaceholders["appLinkPath"] = "/app/auth/callback"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -22,49 +29,14 @@ android {
         }
     }
 
-    flavorDimensions += "environment"
-    productFlavors {
-        create("prod") {
-            dimension = "environment"
-            buildConfigField("String", "CLOUD_BASE_URL", "\"https://sondy.fasite.cc\"")
-            buildConfigField("String", "APP_LINK_HOST", "\"sondy.fasite.cc\"")
-            buildConfigField("String", "APP_LINK_PATH", "\"/app/auth/callback\"")
-            buildConfigField("String", "ENV_NAME", "\"production\"")
-            manifestPlaceholders["appLinkHost"] = "sondy.fasite.cc"
-            manifestPlaceholders["appLinkPath"] = "/app/auth/callback"
-            manifestPlaceholders["appNameSuffix"] = ""
-        }
-        create("staging") {
-            dimension = "environment"
-            applicationIdSuffix = ".staging"
-            versionNameSuffix = "-staging"
-            buildConfigField("String", "CLOUD_BASE_URL", "\"https://sondy-staging.fasite.cc\"")
-            buildConfigField("String", "APP_LINK_HOST", "\"sondy-staging.fasite.cc\"")
-            buildConfigField("String", "APP_LINK_PATH", "\"/app/auth/callback\"")
-            buildConfigField("String", "ENV_NAME", "\"staging\"")
-            manifestPlaceholders["appLinkHost"] = "sondy-staging.fasite.cc"
-            manifestPlaceholders["appLinkPath"] = "/app/auth/callback"
-            manifestPlaceholders["appNameSuffix"] = " Staging"
-        }
-    }
-
     signingConfigs {
-        create("prodReleaseSigning") {
+        create("releaseSigning") {
             val path = System.getenv("SONDY_RELEASE_STORE_FILE")
             if (!path.isNullOrBlank()) {
                 storeFile = file(path)
                 storePassword = System.getenv("SONDY_RELEASE_STORE_PASSWORD")
                 keyAlias = System.getenv("SONDY_RELEASE_KEY_ALIAS")
                 keyPassword = System.getenv("SONDY_RELEASE_KEY_PASSWORD")
-            }
-        }
-        create("stagingReleaseSigning") {
-            val path = System.getenv("SONDY_STAGING_STORE_FILE")
-            if (!path.isNullOrBlank()) {
-                storeFile = file(path)
-                storePassword = System.getenv("SONDY_STAGING_STORE_PASSWORD")
-                keyAlias = System.getenv("SONDY_STAGING_KEY_ALIAS")
-                keyPassword = System.getenv("SONDY_STAGING_KEY_PASSWORD")
             }
         }
     }
@@ -82,23 +54,14 @@ android {
             isShrinkResources = true
             isDebuggable = false
             buildConfigField("boolean", "ENABLE_DEBUG_TOOLS", "false")
+            val cfg = signingConfigs.findByName("releaseSigning")
+            if (cfg?.storeFile != null) {
+                signingConfig = cfg
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-        }
-    }
-
-    productFlavors.named("prod") {
-        val cfg = signingConfigs.findByName("prodReleaseSigning")
-        if (cfg?.storeFile != null) {
-            signingConfig = cfg
-        }
-    }
-    productFlavors.named("staging") {
-        val cfg = signingConfigs.findByName("stagingReleaseSigning")
-        if (cfg?.storeFile != null) {
-            signingConfig = cfg
         }
     }
 

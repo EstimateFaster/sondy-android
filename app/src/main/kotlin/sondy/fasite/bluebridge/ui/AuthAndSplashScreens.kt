@@ -1,11 +1,22 @@
 package sondy.fasite.bluebridge.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -16,7 +27,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -31,10 +48,14 @@ fun SondySplashOverlay(
     visible: Boolean,
 ) {
     val type = SondyTheme.typography
+    val scaleAnim = remember { Animatable(0.94f) }
+    LaunchedEffect(Unit) {
+        scaleAnim.animateTo(1f, animationSpec = SondyMotion.snappySpring())
+    }
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(tween(120)),
+        exit = fadeOut(tween(220, easing = SondyMotion.Emphasized)),
     ) {
         Box(
             modifier = Modifier
@@ -43,7 +64,9 @@ fun SondySplashOverlay(
             contentAlignment = Alignment.Center,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 38.dp),
+                modifier = Modifier
+                    .padding(horizontal = 38.dp)
+                    .scale(scaleAnim.value),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 SondyWordmark(width = 216.dp, forceLightInk = true)
@@ -80,47 +103,84 @@ fun WelcomeAuthScreen(
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     val heroBg = if (colors.isDark) Color(0xFF0F0D0A) else Color(0xFF191510)
+    val haptic = LocalHapticFeedback.current
     var showTerms by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
+    val rippleTransition = rememberInfiniteTransition(label = "authAcoustic")
+    val ripplePhase by rippleTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 6800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "ripplePhase",
+    )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.paper),
     ) {
-        // Top 54% Brand Ink Panel
+        // Top 54% Brand Ink Panel with subtle living acoustic ripples
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(0.54f)
-                .background(heroBg)
-                .statusBarsPadding()
-                .padding(horizontal = 22.dp, vertical = 24.dp),
+                .background(heroBg),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Column(verticalArrangement = Arrangement.Center) {
-                SondyWordmark(width = 216.dp, forceLightInk = true)
-                Spacer(Modifier.height(22.dp))
-                Text(
-                    text = "把小说，读给你听。",
-                    fontFamily = type.serifFamily,
-                    fontSize = 22.sp,
-                    lineHeight = 31.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFFF4F0E7),
-                )
-                if (BuildConfig.ENV_NAME != "production" || BuildConfig.ENABLE_DEBUG_TOOLS) {
-                    Spacer(Modifier.height(14.dp))
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0x26F4F0E7),
-                    ) {
-                        Text(
-                            text = "${BuildConfig.ENV_NAME.uppercase()}${if (BuildConfig.ENABLE_DEBUG_TOOLS) " · DEBUG" else ""} · ${BuildConfig.APP_LINK_HOST}",
-                            style = type.mono.copy(fontSize = 11.sp),
-                            color = Color(0xD9F4F0E7),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val origin = Offset(size.width * 0.86f, size.height * 0.34f)
+                val maxR = size.maxDimension * 0.72f
+                repeat(3) { idx ->
+                    val p = (ripplePhase + idx / 3f) % 1f
+                    val radius = maxR * (0.16f + 0.84f * p)
+                    val alpha = (1f - p) * 0.14f
+                    drawCircle(
+                        color = Color(0xFFD98B6A).copy(alpha = alpha),
+                        radius = radius,
+                        center = origin,
+                        style = Stroke(width = 1.2.dp.toPx()),
+                    )
+                }
+            }
+            SondyRevealBlock(
+                delayMillis = 40,
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.Center) {
+                    SondyWordmark(width = 216.dp, forceLightInk = true)
+                    Spacer(Modifier.height(22.dp))
+                    Text(
+                        text = "把小说，读给你听。",
+                        fontFamily = type.serifFamily,
+                        fontSize = 22.sp,
+                        lineHeight = 31.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFF4F0E7),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "多角色有声剧 · 本地优先私密书库",
+                        style = type.caption,
+                        color = Color(0x99F4F0E7),
+                    )
+                    if (BuildConfig.ENABLE_DEBUG_TOOLS) {
+                        Spacer(Modifier.height(14.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0x26F4F0E7),
+                        ) {
+                            Text(
+                                text = "DEBUG · ${BuildConfig.APP_LINK_HOST}",
+                                style = type.mono.copy(fontSize = 11.sp),
+                                color = Color(0xD9F4F0E7),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -160,14 +220,28 @@ fun WelcomeAuthScreen(
 
                 val ghBg = if (colors.isDark) Color(0xFFF4F0E7) else Color(0xFF191510)
                 val ghFg = if (colors.isDark) Color(0xFF191510) else Color(0xFFF4F0E7)
+                val ghInteraction = remember { MutableInteractionSource() }
+                val ghPressed by ghInteraction.collectIsPressedAsState()
+                val ghScale by animateFloatAsState(
+                    targetValue = if (ghPressed && !authBusy) 0.96f else 1f,
+                    animationSpec = SondyMotion.bouncySpring(),
+                    label = "ghScale",
+                )
                 Surface(
-                    onClick = { if (!authBusy) onStartGitHubLogin() },
+                    onClick = {
+                        if (!authBusy) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onStartGitHubLogin()
+                        }
+                    },
                     enabled = !authBusy,
+                    interactionSource = ghInteraction,
                     shape = CircleShape,
                     color = ghBg,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp),
+                        .height(54.dp)
+                        .scale(ghScale),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxSize(),
@@ -307,8 +381,10 @@ fun AuthWelcomeSuccessOverlay(
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
+    val badgeScale = remember { Animatable(0.55f) }
     LaunchedEffect(userName) {
-        delay(1000L)
+        badgeScale.animateTo(1f, animationSpec = SondyMotion.bouncySpring())
+        delay(620L)
         onDone()
     }
     Box(
@@ -322,7 +398,11 @@ fun AuthWelcomeSuccessOverlay(
             Spacer(Modifier.height(22.dp))
             Box(
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(56.dp)
+                    .graphicsLayer {
+                        scaleX = badgeScale.value
+                        scaleY = badgeScale.value
+                    }
                     .clip(CircleShape)
                     .background(colors.accentSoft)
                     .border(1.dp, colors.line2, CircleShape),
