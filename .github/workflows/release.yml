@@ -108,9 +108,10 @@ jobs:
 
           echo "=== Verifying Prod Release APK ==="
           "$APKSIGNER" verify --verbose --print-certs "$PROD_APK" | tee build/release-dist/apksigner-prod.txt
-          "$AAPT2" dump badging "$PROD_APK" | head -n 15 | tee build/release-dist/badging-prod.txt
+          "$AAPT2" dump badging "$PROD_APK" > build/release-dist/badging-prod.txt
+          head -n 15 build/release-dist/badging-prod.txt
           grep -q "name='sondy.fasite.bluebridge'" build/release-dist/badging-prod.txt
-          grep -q "sdkVersion:'31'" build/release-dist/badging-prod.txt
+          grep -Eq "(minSdkVersion|sdkVersion):'31'" build/release-dist/badging-prod.txt
           if grep -q "application-debuggable" build/release-dist/badging-prod.txt; then
             echo "ERROR: prodRelease APK is debuggable!"
             exit 1
@@ -122,9 +123,10 @@ jobs:
 
           echo "=== Verifying Staging Release APK ==="
           "$APKSIGNER" verify --verbose --print-certs "$STAGING_APK" | tee build/release-dist/apksigner-staging.txt
-          "$AAPT2" dump badging "$STAGING_APK" | head -n 15 | tee build/release-dist/badging-staging.txt
+          "$AAPT2" dump badging "$STAGING_APK" > build/release-dist/badging-staging.txt
+          head -n 15 build/release-dist/badging-staging.txt
           grep -q "name='sondy.fasite.bluebridge.staging'" build/release-dist/badging-staging.txt
-          grep -q "sdkVersion:'31'" build/release-dist/badging-staging.txt
+          grep -Eq "(minSdkVersion|sdkVersion):'31'" build/release-dist/badging-staging.txt
 
           (cd build/release-dist && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
 

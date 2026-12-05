@@ -54,12 +54,16 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
           script: |
+            adb shell "rm -rf /sdcard/Pictures/SondyScreenshots" || true
             ./gradlew :app:connectedProdDebugAndroidTest --stacktrace
             mkdir -p build/emulator-screenshots
-            adb shell "ls /sdcard/Android/data/sondy.fasite.bluebridge.debug/files/screenshots/" || true
-            adb pull /sdcard/Android/data/sondy.fasite.bluebridge.debug/files/screenshots/. build/emulator-screenshots/ || true
+            adb shell "ls -la /sdcard/Pictures/SondyScreenshots/" || true
+            adb pull /sdcard/Pictures/SondyScreenshots/. build/emulator-screenshots/ || true
             ls -la build/emulator-screenshots/
-            adb shell pm get-app-links sondy.fasite.bluebridge.debug || true
+            ./gradlew :app:installProdDebug
+            adb shell pm verify-app-links --re-verify sondy.fasite.bluebridge.debug || true
+            sleep 2
+            adb shell pm get-app-links sondy.fasite.bluebridge.debug | tee build/emulator-screenshots/app-links-status.txt || true
 
       - name: Upload Instrumentation Reports & Screenshots
         if: always()

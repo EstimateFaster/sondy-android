@@ -1,6 +1,9 @@
 package sondy.fasite.bluebridge
 
+import android.content.ContentValues
 import android.graphics.Bitmap
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -145,12 +148,17 @@ class SondyEmulatorScreenshotTest {
         composeRule.waitForIdle()
         val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        val dir = File(ctx.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
-        val file = File(dir, "$fileName.png")
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+        val resolver = ctx.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.png")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SondyScreenshots")
         }
-        assertTrue("Screenshot $fileName must be written", file.exists() && file.length() > 1024L)
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        assertTrue("MediaStore URI must be created for $fileName", uri != null)
+        resolver.openOutputStream(uri!!)?.use { out ->
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 95, out))
+        }
     }
 
     @Test
