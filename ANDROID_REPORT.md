@@ -21,36 +21,36 @@
   - `3e2ca99`：彻底移除临时 `staging` 变体与模拟器测试工作流（仅保留正式生产配置 `sondy.fasite.bluebridge` → `https://sondy.fasite.cc`）；新增 `SondyMotion` 动效体系与 `PredictiveBackHandler` 交互式半预测返回，重构全屏播放器下滑收起与呼吸光效、底部 Dock 弹簧滑动胶囊、书封立体书脊质感、首页空态扇形书封与快捷探索入口，版本升级至 `0.2.0-preview.1`（`versionCode = 3`）
   - `cba62c0` / `e2817d4`（`v0.2.1`）：对接最新云端兑换码下单/核销与 `409 QUOTE_STALE` 重报、四档色系、底部 Tab 零闪黑切换、首页时段问候、关于与法律二级页、修复长用户名挤压标签。
   - `6af8f62` / `39f2618`（`v0.2.2`，`versionCode = 5`）：极简订阅票券材质、流体涟漪登录页、本地加密首帧缓存、3 秒锁定未读公告弹窗、GitHub Releases 启动自动检测更新、清除用户界面开发术语。
-  - `0d7f6dc`（**当前最新 `v0.3.0`，`versionCode = 6`**）：
-    - **云端 + 客户端联合移除折算升级**：变更订阅档位改为按目标方案原价购买（`action = "purchase"`），支付后立即替代当前订阅并开启全新单月周期（Sondy Cloud `f85edb1` 已部署至生产 `https://sondy.fasite.cc`，Worker `b2740dec-a64b-425f-8f8a-92ea20094a5c`）；
-    - **端到端修复兑换码核销「不可用」**：Cloud 兼容去连字符/全角破折号/空白字符多候选匹配、支持现役会员更换档位原价核销、明确返回档位/面值不符原因；Admin 面板移除列表行失效复制按钮与废弃 `upgrade` 选项；
-    - **修复长篇 TXT（如 170 章 / 148 万字）偶发 0 章节**：`SondyDatabase.upsertBookWithChapters` 原子事务写入 + `ChapterDao.observeAllChaptersForOwner` 纳入 Flow 组合观察；
-    - **修复封面导入「无法打开图片」+ 新增封面框选裁切页（`CoverCropScreen`）**：切换至 `PickVisualMedia(ImageOnly)` 与单次 `ImageDecoder`（兼容 HEIC/WebP 并自动处理 EXIF 方向），支持 2:3 封面双指缩放与拖动构图；
-    - **修复 Android 深色模式与登录页状态栏图标反差**：通过 `WindowCompat.getInsetsController` 动态同步状态栏/导航栏图标明暗；
-    - **流体动态背景与弹簧滑块动效**：抽象复用 `ResonanceFluidBackground` 至关于页顶部卡片与四档订阅票券（保留原色与材质）；新增 `SondySlidingSegmentedControl` 应用于订阅选档与设置外观切换；优化底部导航栏图文间距与视觉重心；
-    - **全新支付页重构 & 「我的」列表精简**：新增微信支付、支付宝、云闪付、兑换码矢量品牌图标，取消常驻输入框改为底部弹窗输入并确保占位符与输入文本严格居中；移除「自定义模型」副标题，在「订单记录」实时显示待支付订单数。
+  - `0d7f6dc`（`v0.3.0`，`versionCode = 6`）：云端与客户端联合移除折算升级、修复兑换码匹配与 Admin 复制按钮、修复 170 章长篇 TXT 偶发 0 章节、修复封面导入并新增 2:3 封面框选裁切页、修复深色模式与登录页状态栏反差、关于页与订阅票券升级流体动态背景、弹簧滑块切换、支付页弹窗式兑换码重构。
+  - `8339ae5`（**当前最新 `v0.3.1`，`versionCode = 7`**）：
+    - **第三方官方矢量支付图标**：替换手绘 Canvas，接入 Remix Icon（`ri:wechat-pay-fill` / `ri:alipay-fill` / `ri:coupon-3-fill`）与 SVG Logos（`logos:unionpay`）矢量 Drawable（`ic_pay_wechat.xml` / `ic_pay_alipay.xml` / `ic_pay_unionpay.xml` / `ic_pay_voucher.xml`）；
+    - **云端 + 客户端联合禁止低档降级**：仅允许向严格高于当前有效档位的方案原价升级（`Go` 可选 `Plus`/`Pro` 两个滑块选项；`Plus` 仅显示 `Pro` 单张卡片且无胶囊切换条；`Pro` 完全不显示「更换订阅方案」栏）；
+    - **使用额度统一固定 5 小时周期**：云端以 `2026-12-06 00:00:00 +08:00`（UTC `2026-12-05T16:00:00Z`）为锚点每 5 小时全网统一重置，客户端简化展示精确重置时刻（Sondy Cloud `1b1e6ad` / `99c744f` 已部署生产，Worker `cdf314c7-4d8a-485e-b41b-3b28138a972c`）；
+    - **书库长按拖拽自定义排序**：Room 数据库升级至 `v2`（`MIGRATION_1_2` 新增 `books.sortOrder` 列），`LibraryScreen` 网格与列表视图均支持长按拖拽排序与触觉反馈并持久化保存；首页继续使用 `updatedAt DESC`，与书库自定义顺序完全独立；
+    - **修复收银台加载状态偏左**：为 `CheckoutScreen` 加载容器与空态容器补齐 `.fillMaxWidth()`，进度圈与「正在确认价格…」严格居中；
+    - **修复「检查更新失败：无法获取版本信息」**：补全 R8 `kotlinx.serialization` DTO/`$serializer` 保留规则，在 `GitHubReleaseChecker` 中新增 ETag 缓存与 GitHub Releases Atom XML（`releases.atom` 零限流）自动容灾通道，并新增单测覆盖。
 - **技术栈与最低支持**：Kotlin `2.1.0` + Jetpack Compose（BOM `2025.01.01`）+ Material 3 + Media3 `1.5.1` + Room `2.6.1` + DataStore `1.1.2` + OkHttp `4.12.0` + Android Keystore AES-256-GCM；`minSdk = 31`（Android 12+），`compileSdk = 35`，`targetSdk = 35`，无 WebView 包壳，已启用 `android:enableOnBackInvokedCallback="true"`。
 
 ### 1.2 GitHub Actions 实际通过记录
 | 仓库与工作流 | Run ID | 状态 | 运行链接 | 验证内容 |
 |---|---|---|---|---|
-| **sondy-android · CI**（`v0.3.0`） | `47533358076` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47533358076 | Gradle Wrapper 校验、安全卫生检查、全模块 JVM/契约测试、Android Lint（0 Error）、`assembleDebug` |
-| **sondy-android · Release & Prerelease Build**（`v0.3.0`） | `47533916660` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47533916660 | Secrets 注入正式签名库并清理、Release 单测与 Lint、R8 混淆与资源压缩、`apksigner` 校验、`aapt2` 校验、DEX 零 `DebugMockGenerationEngine` 校验、`SHA256SUMS.txt`、发布 GitHub Prerelease |
-| **sondy-cloud · CI & 生产部署**（`f85edb1`） | `47532026237` | **PASS** | https://github.com/EstimateFaster/sondy-cloud/actions/runs/47532026237 | 30 个测试文件 / **321 项测试全过**；通过 Wrangler 实装部署生产 `https://sondy.fasite.cc`（Worker `b2740dec-a64b-425f-8f8a-92ea20094a5c`，Admin `buildId: 7d94e4a5efc4`） |
-| **sondy-android · CI / Release**（`v0.2.2`） | `47525274041` / `47525840672` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47525840672 | 上一阶段预发布验证 |
+| **sondy-android · CI**（`v0.3.1`） | `47539880809` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47539880809 | Gradle Wrapper 校验、安全卫生检查、全模块 JVM/契约测试（含 Atom 容灾单测）、Android Lint（0 Error）、`assembleDebug` |
+| **sondy-android · Release & Prerelease Build**（`v0.3.1`） | `47540941558` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47540941558 | Secrets 注入正式签名库并清理、Release 单测与 Lint、R8 混淆与资源压缩、`apksigner`/`aapt2`/DEX 隔离校验、`SHA256SUMS.txt`、发布 GitHub Prerelease |
+| **sondy-cloud · CI & 生产部署**（`1b1e6ad` / `99c744f`） | `47541286942` | **PASS** | https://github.com/EstimateFaster/sondy-cloud/actions/runs/47541286942 | 30 个测试文件 / **321 项测试全过**（含跨零点窗口验证）；通过 Wrangler 部署至生产 `https://sondy.fasite.cc`（Worker `cdf314c7-4d8a-485e-b41b-3b28138a972c`） |
+| **sondy-android · CI / Release**（`v0.3.0`） | `47533358076` / `47533916660` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47533916660 | 上一阶段预发布验证 |
 
 ### 1.3 GitHub Releases 最新预发布记录与 APK 摘要
-- **最新 Release 地址**：https://github.com/EstimateFaster/sondy-android/releases/tag/v0.3.0
+- **最新 Release 地址**：https://github.com/EstimateFaster/sondy-android/releases/tag/v0.3.1
 - **属性**：`prerelease: true`，`draft: false`，`make_latest: false`（仅发布正式生产配置单包，已彻底移除 staging 变体）
 
 | 产物文件名 | 包名 (`applicationId`) | 版本 (`versionName` / `versionCode`) | `minSdk` / `targetSdk` | 大小 | APK SHA-256（CI 与 Release `digest` 一致） |
 |---|---|---|---|---|---|
-| `sondy-android-v0.3.0-release.apk` | `sondy.fasite.bluebridge` | `0.3.0` / `6` | `31` / `35` | 5,841,922 B | `2481f59c1634cfccb88d762e8ee4679f756d6bdaac20c7f1955f133faea2ca2d` |
-| `SHA256SUMS.txt` | — | — | — | 99 B | `8443c3436d04bba45d080ccc7d4fab4257c1192afefc07cbbe8839273c70667e` |
+| `sondy-android-v0.3.1-release.apk` | `sondy.fasite.bluebridge` | `0.3.1` / `7` | `31` / `35` | 5,947,058 B | `20cb08f5b890e89e1b7698f028e95a4bac2edc6fa2046c986d8e464c040a1b0f` |
+| `SHA256SUMS.txt` | — | — | — | 99 B | `3f0ee89c80539f7f0d2afdfbcbde46bf35d366420d2296d2b7f5894b385c25f3` |
 
 - **公开下载地址**：
-  - Release APK（对接 `https://sondy.fasite.cc`）：https://github.com/EstimateFaster/sondy-android/releases/download/v0.3.0/sondy-android-v0.3.0-release.apk
-  - SHA256SUMS：https://github.com/EstimateFaster/sondy-android/releases/download/v0.3.0/SHA256SUMS.txt
+  - Release APK（对接 `https://sondy.fasite.cc`）：https://github.com/EstimateFaster/sondy-android/releases/download/v0.3.1/sondy-android-v0.3.1-release.apk
+  - SHA256SUMS：https://github.com/EstimateFaster/sondy-android/releases/download/v0.3.1/SHA256SUMS.txt
 
 ---
 
