@@ -19,35 +19,37 @@
   - `4eb3802` / `d869e65`：模拟器截图测试单 `setContent` 重构、`aapt2` `minSdkVersion` 校验与 `MediaStore` 截图持久化
   - `322d9b2` / `739df36`：全面加固云端 OAuth App Links、前台 `ON_RESUME` 自动同步、`ACCOUNT_BANNED` 非破坏性提示、强更弹窗、订单状态自动轮询与音色游标分页
   - `3e2ca99`：彻底移除临时 `staging` 变体与模拟器测试工作流（仅保留正式生产配置 `sondy.fasite.bluebridge` → `https://sondy.fasite.cc`）；新增 `SondyMotion` 动效体系与 `PredictiveBackHandler` 交互式半预测返回，重构全屏播放器下滑收起与呼吸光效、底部 Dock 弹簧滑动胶囊、书封立体书脊质感、首页空态扇形书封与快捷探索入口，版本升级至 `0.2.0-preview.1`（`versionCode = 3`）
-  - `cba62c0` / `e2817d4`（**当前最新 `v0.2.1`，`versionCode = 4`**）：
-    - 完整升级购买订阅、续费、补差价升级与兑换码核销链路（全面对齐 `sondy-cloud` 最新提交 `f7160d8`/`962b02f`，支持 `pay/redemption` 返回 `409 QUOTE_STALE` 自动重报与幂等键轮换、`appConfig.featureBool("commerceEnabled")` 实时生效、一键粘贴兑换码与页面进入自动刷新）；
-    - 四档差异化质感订阅通行券（`Free` 暖纸素笺 / `Go` 松墨苍绿 / `Plus` 暖陶赭金 / `Pro` 黑曜曜金双框印章）；
-    - 底部 Tab 切换彻底消除闪黑，改为纸面常驻底色 + 方向感知 Shared-Axis X 横向微移过渡；
-    - 首页 Logo 下方改为时段问候 `xx好，用户名`；
-    - 重写独立精美的 `设置 -> 关于` 二级页面，以及商业级 8 章正式版《用户服务协议》与《隐私政策》二级阅读页；
-    - 修复「我的」顶部账号区长用户名挤压订阅标签为细长竖条的布局缺陷（`SondyBadge` 全局单行防折行 + 用户名 `weight(1f, fill = false)` 省略）。
+  - `cba62c0` / `e2817d4`（`v0.2.1`）：对接最新云端兑换码下单/核销与 `409 QUOTE_STALE` 重报、四档色系、底部 Tab 零闪黑切换、首页时段问候、关于与法律二级页、修复长用户名挤压标签。
+  - `6af8f62` / `39f2618`（**当前最新 `v0.2.2`，`versionCode = 5`**）：
+    - 订阅卡片回归克制极简（移除多余角标、印章与冗余文字，仅以四档差异化色彩与光影材质区分）；
+    - 重构为 Grok 风格简洁分段订阅选档页，收银台重构为多支付方式架构（微信支付 / 支付宝预留「即将支持」+ 兑换码支付）；
+    - 登录页背景升级为 Apple Music 质感仿真流体涟漪（Android 13+ 原生 AGSL GPU 着色器 + Android 12 流体径向网格兜底）；
+    - 本机加密缓存用户资料、订阅与额度，启动首帧即展示真实档位，彻底消除闪现 `Free`；
+    - 未读公告弹窗展示一次，禁用触控背景/返回键关闭，确认按钮锁定 3 秒倒计时；
+    - 移除后台版本检测接口依赖，新增 `GitHubReleaseChecker` 对接 GitHub Releases 并在每次启动自动检测更新（含 4 项 `GitHubReleaseCheckerTest` 单测）；
+    - 全仓面向用户文案排查清零内部开发术语。
 - **技术栈与最低支持**：Kotlin `2.1.0` + Jetpack Compose（BOM `2025.01.01`）+ Material 3 + Media3 `1.5.1` + Room `2.6.1` + DataStore `1.1.2` + OkHttp `4.12.0` + Android Keystore AES-256-GCM；`minSdk = 31`（Android 12+），`compileSdk = 35`，`targetSdk = 35`，无 WebView 包壳，已启用 `android:enableOnBackInvokedCallback="true"`。
 
 ### 1.2 GitHub Actions 实际通过记录
 | 仓库与工作流 | Run ID | 状态 | 运行链接 | 验证内容 |
 |---|---|---|---|---|
-| **sondy-android · CI**（`v0.2.1`） | `47519961162` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47519961162 | Gradle Wrapper 校验、安全卫生检查、全模块 JVM/契约测试（含 `QUOTE_STALE` 核销单测）、Android Lint（0 Error）、`assembleDebug` |
-| **sondy-android · Release & Prerelease Build**（`v0.2.1`） | `47520297207` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47520297207 | Secrets 注入正式签名库并清理、Release 单测与 Lint、R8 混淆与资源压缩、`apksigner` 校验、`aapt2` 校验、DEX 零 `DebugMockGenerationEngine` 校验、`SHA256SUMS.txt`、发布 GitHub Prerelease |
-| **sondy-android · CI / Release**（`v0.2.0-preview.1`） | `47514898018` / `47515475949` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47515475949 | 上一阶段动效与半预测返回重构预发布验证 |
+| **sondy-android · CI**（`v0.2.2`） | `47525274041` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47525274041 | Gradle Wrapper 校验、安全卫生检查、全模块 JVM/契约测试（含 `GitHubReleaseCheckerTest`）、Android Lint（0 Error）、`assembleDebug` |
+| **sondy-android · Release & Prerelease Build**（`v0.2.2`） | `47525840672` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47525840672 | Secrets 注入正式签名库并清理、Release 单测与 Lint、R8 混淆与资源压缩、`apksigner` 校验、`aapt2` 校验、DEX 零 `DebugMockGenerationEngine` 校验、`SHA256SUMS.txt`、发布 GitHub Prerelease |
+| **sondy-android · CI / Release**（`v0.2.1`） | `47519961162` / `47520297207` | **PASS** | https://github.com/EstimateFaster/sondy-android/actions/runs/47520297207 | 上一阶段预发布验证 |
 | **sondy-cloud · CI**（`c2b0426`） | `47514465845` | **PASS** | https://github.com/EstimateFaster/sondy-cloud/actions/runs/47514465845 | 后端移除 staging 环境、配置生产 App Links、Resonance 风格零脚本兜底与错误页、全仓 TypeScript/单测/集成测试与安全扫描 |
 
 ### 1.3 GitHub Releases 最新预发布记录与 APK 摘要
-- **最新 Release 地址**：https://github.com/EstimateFaster/sondy-android/releases/tag/v0.2.1
+- **最新 Release 地址**：https://github.com/EstimateFaster/sondy-android/releases/tag/v0.2.2
 - **属性**：`prerelease: true`，`draft: false`，`make_latest: false`（仅发布正式生产配置单包，已彻底移除 staging 变体）
 
 | 产物文件名 | 包名 (`applicationId`) | 版本 (`versionName` / `versionCode`) | `minSdk` / `targetSdk` | 大小 | APK SHA-256（CI 与 Release `digest` 一致） |
 |---|---|---|---|---|---|
-| `sondy-android-v0.2.1-release.apk` | `sondy.fasite.bluebridge` | `0.2.1` / `4` | `31` / `35` | 5,776,386 B | `17cb0eece3053d9ab84811fe28a4fc6e7d7207b02aa8980c944d1b2fc2fa5672` |
-| `SHA256SUMS.txt` | — | — | — | 99 B | `b0ba19734ff0b220d4375d9cf4934e0b3899cf48b71a1d40f7b57602051c21d9` |
+| `sondy-android-v0.2.2-release.apk` | `sondy.fasite.bluebridge` | `0.2.2` / `5` | `31` / `35` | 5,792,770 B | `93ada676836ae9ffe4e230a169b9f7b0e898a159fd90eac005100c2d75448433` |
+| `SHA256SUMS.txt` | — | — | — | 99 B | `285c04e55a316f1a28ea4e32a8dfc8e928d7ad5455d09edba7595dafc6582113` |
 
 - **公开下载地址**：
-  - Release APK（对接 `https://sondy.fasite.cc`）：https://github.com/EstimateFaster/sondy-android/releases/download/v0.2.1/sondy-android-v0.2.1-release.apk
-  - SHA256SUMS：https://github.com/EstimateFaster/sondy-android/releases/download/v0.2.1/SHA256SUMS.txt
+  - Release APK（对接 `https://sondy.fasite.cc`）：https://github.com/EstimateFaster/sondy-android/releases/download/v0.2.2/sondy-android-v0.2.2-release.apk
+  - SHA256SUMS：https://github.com/EstimateFaster/sondy-android/releases/download/v0.2.2/SHA256SUMS.txt
 
 ---
 
@@ -142,15 +144,15 @@
 | 范围 | 状态 | 实测证据 / 阻塞说明 |
 |---|---|---|
 | **新 GitHub 仓库与源码** | **PASS** | `EstimateFaster/sondy-android`（独立仓库、完整 Gradle wrapper 校验、锁版本、无密钥提交） |
-| **CI 构建、Lint 与单测** | **PASS** | Run `47519961162` 全绿（`engine-contract`、`core-network`、`core-data`、`app` 单测与 Lint 0 Error） |
-| **Release 签名与同仓库 Prerelease** | **PASS** | Run `47520297207` 全绿；`v0.2.1` Prerelease 资产 SHA-256 与 CI 一致，`apksigner` RSA-4096 校验通过 |
+| **CI 构建、Lint 与单测** | **PASS** | Run `47525274041` 全绿（`engine-contract`、`core-network`、`core-data`、`app` 单测与 Lint 0 Error） |
+| **Release 签名与同仓库 Prerelease** | **PASS** | Run `47525840672` 全绿；`v0.2.2` Prerelease 资产 SHA-256 与 CI 一致，`apksigner` RSA-4096 校验通过 |
 | **Android 12 模拟器渲染与 UI 对照** | **PASS** | Run `47512102007` 通过，16 张深浅主题页面渲染核验完成（注：360dp 窄屏/字体缩放/旋转已通过响应式布局实现，待真机多尺寸复核） |
 | **TXT 导入与本地存储/封面/音频** | **PASS** | `CoreDataUnitTest` 实测通过 UTF-8 BOM、UTF-16 LE、GB18030、重复章名、无章名超长段自动分章、空文件拒绝、路径穿越拒绝、原子写入与孤儿临时文件清理、程序化封面哈希一致；Media3 后台服务与 WAV 导出已实现 |
 | **引擎接入契约与 Release 隔离** | **PASS** | `GenerationContractTest` 验证状态机、额度恢复不自动继续、网络恢复不覆盖手动暂停、重叠章节互斥；`release.yml` 验证 `prodRelease` DEX 不含 `DebugMockGenerationEngine` |
 | **安全与数据隔离** | **PASS** | Android Keystore AES-256-GCM 保护 Token 与自定义模型 Key；`allowBackup=false` + 备份排除规则；禁止记录敏感头/正文；自定义模型测试禁用 HTTP 重定向并校验 HTTPS |
 | **Cloud App Links 与浏览器兜底页** | **PASS** | Production & Staging 均已部署并实测 `/.well-known/assetlinks.json` 200 JSON + `/app/auth/callback` 200 兜底页；Cloud 294+3 全测通过 |
 | **隔离环境完整付费闭环（Free→Go→续费→升级）** | **PASS** | 真实 Staging 远端 D1 `app-contract.mjs` **47/47 PASS**（含发码/报价/下单/幂等/核销/订阅/额度/多设备/跨用户/升级报价/恢复关闭） |
-| **真机交互 GitHub 登录与同签名覆盖升级** | **READY FOR DEVICE** | 服务端与客户端全链路均已打通，待负责人真机安装 `sondy-android-v0.2.1-release.apk` 覆盖升级并体验兑换码闭环与 UI 优化 |
+| **真机交互 GitHub 登录与同签名覆盖升级** | **READY FOR DEVICE** | 服务端与客户端全链路均已打通，待负责人真机安装 `sondy-android-v0.2.2-release.apk` 覆盖升级并验收极简票券、多渠道支付页、流体登录背景、公告弹窗与 GitHub 更新检测 |
 
 ---
 
