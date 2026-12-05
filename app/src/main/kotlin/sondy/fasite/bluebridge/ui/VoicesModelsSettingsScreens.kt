@@ -333,17 +333,6 @@ fun BookRolesScreen(
                     }
                 }
             }
-            if (hasMore) {
-                item {
-                    SondyButton(
-                        text = if (loadingMore) "加载中…" else "加载更多音色",
-                        style = ButtonStyle.GHOST,
-                        loading = loadingMore,
-                        onClick = onLoadMore,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
         }
     }
 }
@@ -1061,17 +1050,6 @@ fun AnnouncementsScreen(
                         Text(ann.body, style = type.body, color = colors.ink2)
                         Text(serverClock.formatDateCn(ann.startAt), style = type.caption, color = colors.ink3)
                     }
-                }
-            }
-            if (hasMore) {
-                item {
-                    SondyButton(
-                        text = if (loadingMore) "加载中…" else "加载更多音色",
-                        style = ButtonStyle.GHOST,
-                        loading = loadingMore,
-                        onClick = onLoadMore,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
         }
