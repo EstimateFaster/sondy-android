@@ -212,10 +212,24 @@ class SondyEmulatorScreenshotTest {
                 }
             },
             Triple("10_subscription_ticket_light", ThemeMode.LIGHT) {
-                SubscriptionCenterScreen(ui, clock, {}, {}, {}, { _, _ -> })
+                SubscriptionCenterScreen(
+                    uiState = ui,
+                    serverClock = clock,
+                    onBack = {},
+                    onOpenUsage = {},
+                    onOpenOrders = {},
+                    onStartCheckout = { _, _ -> },
+                )
             },
             Triple("11_subscription_ticket_dark", ThemeMode.DARK) {
-                SubscriptionCenterScreen(ui, clock, {}, {}, {}, { _, _ -> })
+                SubscriptionCenterScreen(
+                    uiState = ui,
+                    serverClock = clock,
+                    onBack = {},
+                    onOpenUsage = {},
+                    onOpenOrders = {},
+                    onStartCheckout = { _, _ -> },
+                )
             },
             Triple("12_quota_light", ThemeMode.LIGHT) {
                 UsageQuotaScreen(ui, clock, {}, {}, {})
@@ -233,7 +247,17 @@ class SondyEmulatorScreenshotTest {
                 CustomModelsScreen(ui, {}, {}, { _, _ -> }, { _, _, _, _, _, _, _ -> }, { _, _, _, _, _, _, _, _, _, _ -> }, { _, _ -> })
             },
             Triple("15_settings_light", ThemeMode.LIGHT) {
-                SettingsScreen(ui, {}, {}, {}, {}, {}, {}, {}, {})
+                SettingsScreen(
+                    uiState = ui,
+                    onBack = {},
+                    onSetTheme = {},
+                    onClearCache = {},
+                    onDeleteAllBooks = {},
+                    onCheckUpdates = {},
+                    onOpenDownloadUrl = {},
+                    onOpenRedeem = {},
+                    onLogout = {},
+                )
             },
             Triple("16_import_light", ThemeMode.LIGHT) {
                 ImportTxtScreen({}, { _, _, _, _ -> }, {}, {})

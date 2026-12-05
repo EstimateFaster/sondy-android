@@ -13,8 +13,8 @@ android {
         applicationId = "sondy.fasite.bluebridge"
         minSdk = 31
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.0-preview.1"
+        versionCode = 4
+        versionName = "0.2.1"
 
         buildConfigField("String", "CLOUD_BASE_URL", "\"https://sondy.fasite.cc\"")
         buildConfigField("String", "APP_LINK_HOST", "\"sondy.fasite.cc\"")

@@ -726,15 +726,15 @@ fun SettingsScreen(
     onCheckUpdates: ((LatestReleaseResponseDto?, String?) -> Unit) -> Unit,
     onOpenDownloadUrl: (String) -> Unit,
     onOpenRedeem: () -> Unit,
+    onOpenAbout: () -> Unit = {},
+    onOpenPrivacy: () -> Unit = {},
+    onOpenTerms: () -> Unit = {},
     onLogout: () -> Unit,
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateResult by remember { mutableStateOf<Pair<LatestReleaseResponseDto?, String?>?>(null) }
-    var showAbout by remember { mutableStateOf(false) }
-    var showPrivacy by remember { mutableStateOf(false) }
-    var showTerms by remember { mutableStateOf(false) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
@@ -836,12 +836,17 @@ fun SettingsScreen(
             // About
             item {
                 Column {
-                    Text("关于", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
+                    Text("关于与协议", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
                     Spacer(Modifier.height(6.dp))
                     HorizontalDivider(color = colors.line)
-                    SondyRow(title = "隐私说明", icon = SondyIconName.Shield, onClick = { showPrivacy = true })
-                    SondyRow(title = "服务条款", icon = SondyIconName.FileIcon, onClick = { showTerms = true })
-                    SondyRow(title = "关于 Sondy", icon = SondyIconName.Info, onClick = { showAbout = true })
+                    SondyRow(title = "隐私政策", icon = SondyIconName.Shield, onClick = onOpenPrivacy)
+                    SondyRow(title = "用户服务协议", icon = SondyIconName.FileIcon, onClick = onOpenTerms)
+                    SondyRow(
+                        title = "关于 Sondy",
+                        icon = SondyIconName.Info,
+                        value = "v${BuildConfig.VERSION_NAME}",
+                        onClick = onOpenAbout,
+                    )
                 }
             }
 
@@ -908,63 +913,6 @@ fun SettingsScreen(
                     Text(if (hasNewer) "前往下载" else "好的", color = colors.accent, fontWeight = FontWeight.SemiBold)
                 }
             },
-        )
-    }
-
-    if (showAbout) {
-        ModalBottomSheet(
-            onDismissRequest = { showAbout = false },
-            containerColor = colors.surface2,
-            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 22.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("关于 Sondy", fontFamily = type.serifFamily, fontSize = 22.sp, color = colors.ink)
-                Text("多角色有声书生成器", style = type.caption, color = colors.ink3)
-                HorizontalDivider(color = colors.line)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("内置模型", style = type.caption, color = colors.ink3)
-                    Text("DeepSeek · Fish Audio", style = type.sub, color = colors.ink)
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("分发渠道", style = type.caption, color = colors.ink3)
-                    Text("GitHub Releases", style = type.sub, color = colors.ink)
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("作品存储", style = type.caption, color = colors.ink3)
-                    Text("仅保存在本机", style = type.sub, color = colors.ink)
-                }
-                Spacer(Modifier.height(8.dp))
-                SondyButton(text = "关闭", style = ButtonStyle.PRIMARY, onClick = { showAbout = false }, modifier = Modifier.fillMaxWidth())
-            }
-        }
-    }
-
-    if (showPrivacy) {
-        LegalDocumentSheet(
-            title = "隐私说明",
-            paragraphs = listOf(
-                "GitHub 登录仅用于识别账户，不读取仓库、Issue 或私有数据。",
-                "作品与音频只写入本机存储；卸载应用或清除数据会一并删除，且没有云端备份。",
-                "账户、订阅与使用额度数据由 Sondy 服务端保存，不包含作品内容。",
-                "自定义模型的 API 密钥保存在本机 Android Keystore 加密存储中，不会上传至 Sondy。",
-            ),
-            onDismiss = { showPrivacy = false },
-        )
-    }
-
-    if (showTerms) {
-        LegalDocumentSheet(
-            title = "服务条款",
-            paragraphs = listOf(
-                "兑换凭证用于开通、续期或升级个人订阅，无自动扣款。",
-                "使用额度按五小时、每周、每月三个独立时间窗口统计与重置，恢复后需手动继续。",
-                "订阅到期后，你仍然可以收听和导出已经生成的本地音频。",
-                "不提供声音克隆、云端小说同步或社区推荐流。",
-            ),
-            onDismiss = { showTerms = false },
         )
     }
 

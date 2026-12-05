@@ -521,9 +521,12 @@ fun WavyProgressBar(
 }
 
 /**
- * Signature Personal Subscription Ticket (Prototype 0.10.0 `.ac-ticket`).
- * Features plan-specific geometric stamp, key-value rows, dashed perforation,
- * 16dp semicircular side cutouts, and lower renewal stub.
+ * Tier-specific collectible Resonance Subscription Ticket.
+ * Distinct tactile material & color craftsmanship for Free / Go / Plus / Pro:
+ * - Free: Warm Linen Paper (ivory/charcoal folio)
+ * - Go: Pine Emerald (deep forest green + brushed sage-mint foil)
+ * - Plus: Terracotta Amber (roasted espresso-terracotta + warm copper-gold foil)
+ * - Pro: Obsidian Champagne Gold (deep obsidian noir + luminous champagne gold double-seal)
  */
 @Composable
 fun SubscriptionTicketCard(
@@ -534,37 +537,104 @@ fun SubscriptionTicketCard(
     canRenew: Boolean,
     onRenewClick: () -> Unit,
     modifier: Modifier = Modifier,
+    actionLabel: String = "续费",
+    footnoteText: String = "1 个月",
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
-    val cardBg = if (isActive) colors.panelBg else colors.surface
-    val primaryText = if (isActive) colors.panelInk else colors.ink
-    val secondaryText = if (isActive) colors.panelInk2 else colors.ink3
-    val dividerColor = if (isActive) colors.panelLine else colors.line2
-    val borderColor = if (isActive) Color.Transparent else colors.line2
+    val isPaidActive = plan != PlanId.FREE && isActive
+
+    data class TicketPalette(
+        val start: Color,
+        val end: Color,
+        val sheen: Color,
+        val ink: Color,
+        val ink2: Color,
+        val accent: Color,
+        val line: Color,
+        val border: Color,
+        val editionLabel: String,
+    )
+
+    val tp = when {
+        plan == PlanId.PRO && isPaidActive -> TicketPalette(
+            start = Color(0xFF141216),
+            end = Color(0xFF262019),
+            sheen = Color(0xFFE7C888),
+            ink = Color(0xFFFBF5E8),
+            ink2 = Color(0xFFCBBFA8),
+            accent = Color(0xFFE7C888),
+            line = Color(0x38E7C888),
+            border = Color(0x52E7C888),
+            editionLabel = "PRO · 曜金典藏通行证",
+        )
+        plan == PlanId.PLUS && isPaidActive -> TicketPalette(
+            start = Color(0xFF2B1912),
+            end = Color(0xFF47271A),
+            sheen = Color(0xFFEDA57E),
+            ink = Color(0xFFFFF6EE),
+            ink2 = Color(0xFFD8B8A4),
+            accent = Color(0xFFEDA57E),
+            line = Color(0x36EDA57E),
+            border = Color(0x4AEDA57E),
+            editionLabel = "PLUS · 暖陶赭金通行证",
+        )
+        plan == PlanId.GO && isPaidActive -> TicketPalette(
+            start = Color(0xFF142C24),
+            end = Color(0xFF22463A),
+            sheen = Color(0xFF9AD5B7),
+            ink = Color(0xFFF2FAF5),
+            ink2 = Color(0xFFB4D3C3),
+            accent = Color(0xFF9AD5B7),
+            line = Color(0x369AD5B7),
+            border = Color(0x4A9AD5B7),
+            editionLabel = "GO · 松墨苍绿通行证",
+        )
+        plan == PlanId.FREE -> TicketPalette(
+            start = if (colors.isDark) Color(0xFF221E19) else Color(0xFFFAF6EE),
+            end = if (colors.isDark) Color(0xFF1B1713) else Color(0xFFF1EADE),
+            sheen = if (colors.isDark) Color(0xFFD9C7AE) else Color(0xFFB8A387),
+            ink = colors.ink,
+            ink2 = colors.ink3,
+            accent = colors.accent,
+            line = colors.line2,
+            border = colors.line2,
+            editionLabel = "FREE · 暖纸素笺",
+        )
+        else -> TicketPalette(
+            start = colors.surface,
+            end = colors.paper2,
+            sheen = colors.ink3,
+            ink = colors.ink,
+            ink2 = colors.ink3,
+            accent = colors.ink2,
+            line = colors.line2,
+            border = colors.line2,
+            editionLabel = "${plan.displayName.uppercase()} · 已到期",
+        )
+    }
+
+    val cardShape = RoundedCornerShape(SondyDimens.RadiusLg)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .shadow(elevation = if (isActive) 8.dp else 2.dp, shape = RoundedCornerShape(SondyDimens.RadiusLg), clip = false)
-            .clip(RoundedCornerShape(SondyDimens.RadiusLg))
-            .background(cardBg)
-            .then(
-                if (isActive) {
-                    Modifier.background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                colors.panelAccent.copy(alpha = 0.12f),
-                                Color.Transparent,
-                                Color.White.copy(alpha = 0.05f),
-                            ),
-                        ),
-                    )
-                } else {
-                    Modifier
-                },
+            .shadow(
+                elevation = if (isPaidActive) 10.dp else 3.dp,
+                shape = cardShape,
+                clip = false,
             )
-            .border(1.dp, borderColor, RoundedCornerShape(SondyDimens.RadiusLg)),
+            .clip(cardShape)
+            .background(Brush.linearGradient(colors = listOf(tp.start, tp.end)))
+            .background(
+                Brush.linearGradient(
+                    0.0f to tp.sheen.copy(alpha = if (isPaidActive) 0.16f else 0.07f),
+                    0.42f to Color.Transparent,
+                    0.82f to tp.sheen.copy(alpha = if (isPaidActive) 0.08f else 0.03f),
+                    1.0f to Color.Transparent,
+                ),
+            )
+            .border(1.dp, tp.border, cardShape),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Upper main body
@@ -575,15 +645,37 @@ fun SubscriptionTicketCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "个人订阅",
-                        style = type.caption,
-                        color = secondaryText,
+                        text = tp.editionLabel,
+                        style = type.caption.copy(letterSpacing = 0.5.sp, fontWeight = FontWeight.Medium),
+                        color = if (isPaidActive) tp.accent else tp.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (!isActive) {
+                    Spacer(Modifier.width(8.dp))
+                    if (plan != PlanId.FREE && !isActive) {
                         SondyBadge(text = "已到期", tone = BadgeTone.DANGER)
+                    } else if (plan == PlanId.FREE) {
+                        SondyBadge(text = "基础免费", tone = BadgeTone.MUTED)
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = tp.accent.copy(alpha = 0.16f),
+                            border = BorderStroke(0.75.dp, tp.accent.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = "生效中",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tp.accent,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -595,37 +687,61 @@ fun SubscriptionTicketCard(
                         fontSize = 40.sp,
                         lineHeight = 42.sp,
                         fontWeight = FontWeight.Medium,
-                        color = primaryText,
+                        color = tp.ink,
                     )
-                    // Plan-specific geometric stamp
-                    val stampColor = if (isActive) colors.panelAccent else colors.ink2
+                    // Plan-specific embossed geometric seal
                     val stampShape = when (plan) {
                         PlanId.GO -> CircleShape
-                        PlanId.PLUS -> RoundedCornerShape(5.dp)
-                        PlanId.PRO -> RoundedCornerShape(1.dp)
-                        else -> RoundedCornerShape(4.dp)
+                        PlanId.PLUS -> RoundedCornerShape(6.dp)
+                        PlanId.PRO -> RoundedCornerShape(2.dp)
+                        PlanId.FREE -> RoundedCornerShape(4.dp)
                     }
                     Box(
                         modifier = Modifier
-                            .then(if (plan == PlanId.GO) Modifier.size(34.dp) else Modifier)
-                            .border(1.dp, dividerColor, stampShape)
-                            .padding(horizontal = if (plan == PlanId.GO) 0.dp else 8.dp, vertical = 5.dp),
+                            .then(if (plan == PlanId.GO) Modifier.size(38.dp) else Modifier)
+                            .border(
+                                width = if (plan == PlanId.PRO) 1.5.dp else 1.dp,
+                                color = if (isPaidActive) tp.accent.copy(alpha = 0.72f) else tp.line,
+                                shape = stampShape,
+                            )
+                            .padding(if (plan == PlanId.PRO) 2.5.dp else 0.dp)
+                            .then(
+                                if (plan == PlanId.PRO) {
+                                    Modifier.border(0.75.dp, tp.accent.copy(alpha = 0.45f), stampShape)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = if (plan == PlanId.GO) 0.dp else 9.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = plan.apiValue.uppercase(),
                             fontFamily = type.monoFamily,
-                            fontSize = 9.sp,
-                            letterSpacing = if (plan == PlanId.GO) 0.6.sp else 1.6.sp,
-                            color = stampColor,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = if (plan == PlanId.GO) 0.8.sp else 1.8.sp,
+                            color = if (isPaidActive) tp.accent else tp.ink2,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
                 Spacer(Modifier.height(18.dp))
-                HorizontalDivider(color = dividerColor, thickness = 1.dp)
-                TicketKvRow("到期日", expiryLabel, secondaryText, primaryText)
-                HorizontalDivider(color = dividerColor, thickness = 1.dp)
-                TicketKvRow("价格", priceLabel, secondaryText, primaryText)
+                HorizontalDivider(color = tp.line, thickness = 1.dp)
+                TicketKvRow(
+                    label = if (plan == PlanId.FREE) "权益范围" else "到期日",
+                    value = expiryLabel,
+                    labelColor = tp.ink2,
+                    valueColor = tp.ink,
+                )
+                HorizontalDivider(color = tp.line, thickness = 1.dp)
+                TicketKvRow(
+                    label = "方案价格",
+                    value = priceLabel,
+                    labelColor = tp.ink2,
+                    valueColor = tp.ink,
+                )
             }
 
             // Perforation line + left/right 16dp semicircular cutouts
@@ -637,7 +753,7 @@ fun SubscriptionTicketCard(
                 val y = size.height / 2f
                 val r = 8.dp.toPx()
                 drawLine(
-                    color = dividerColor,
+                    color = tp.line,
                     start = Offset(r, y),
                     end = Offset(size.width - r, y),
                     strokeWidth = 1.dp.toPx(),
@@ -645,26 +761,24 @@ fun SubscriptionTicketCard(
                 )
                 drawCircle(color = colors.paper, radius = r, center = Offset(0f, y))
                 drawCircle(color = colors.paper, radius = r, center = Offset(size.width, y))
-                if (!isActive) {
-                    drawArc(
-                        color = colors.line2,
-                        startAngle = -90f,
-                        sweepAngle = 180f,
-                        useCenter = false,
-                        topLeft = Offset(-r, y - r),
-                        size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                        style = Stroke(width = 1.dp.toPx()),
-                    )
-                    drawArc(
-                        color = colors.line2,
-                        startAngle = 90f,
-                        sweepAngle = 180f,
-                        useCenter = false,
-                        topLeft = Offset(size.width - r, y - r),
-                        size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                        style = Stroke(width = 1.dp.toPx()),
-                    )
-                }
+                drawArc(
+                    color = tp.border,
+                    startAngle = -90f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(-r, y - r),
+                    size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+                drawArc(
+                    color = tp.border,
+                    startAngle = 90f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(size.width - r, y - r),
+                    size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
+                    style = Stroke(width = 1.dp.toPx()),
+                )
             }
 
             // Bottom stub
@@ -675,31 +789,35 @@ fun SubscriptionTicketCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = "1 个月", style = type.caption, color = secondaryText)
+                Text(text = footnoteText, style = type.caption, color = tp.ink2)
                 if (canRenew) {
-                    val btnBg = if (isActive) colors.panelAccent else colors.accent
-                    val btnInk = if (isActive) colors.panelBg else colors.accentInk
+                    val btnBg = if (isPaidActive) tp.accent else colors.accent
+                    val btnInk = if (isPaidActive) tp.start else colors.accentInk
                     Surface(
-                        onClick = onRenewClick,
                         shape = CircleShape,
                         color = btnBg,
-                        modifier = Modifier.height(42.dp).widthIn(min = 112.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .widthIn(min = 106.dp)
+                            .sondyBouncyClick(pressedScale = 0.94f) { onRenewClick() },
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 20.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 18.dp)) {
                             Text(
-                                text = "续费",
+                                text = actionLabel,
                                 fontFamily = type.sansFamily,
-                                fontSize = 14.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = btnInk,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
                 } else {
                     Text(
-                        text = "当前暂未开放购买",
+                        text = if (plan == PlanId.FREE) "可随时通过兑换码升级" else "当前暂未开放购买",
                         style = type.caption,
-                        color = secondaryText,
+                        color = tp.ink2,
                     )
                 }
             }
@@ -1131,7 +1249,7 @@ fun SondyBadge(
         BadgeTone.OUTLINE -> Triple(Color.Transparent, colors.ink2, BorderStroke(1.dp, colors.line2))
     }
     Surface(
-        modifier = modifier,
+        modifier = modifier.wrapContentWidth(),
         shape = CircleShape,
         color = bg,
         border = border,
@@ -1142,6 +1260,8 @@ fun SondyBadge(
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = fg,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
         )
     }

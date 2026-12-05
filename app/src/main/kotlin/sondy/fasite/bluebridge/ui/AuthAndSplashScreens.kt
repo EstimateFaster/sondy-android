@@ -299,7 +299,7 @@ fun WelcomeAuthScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "《服务条款》",
+                        text = "《用户服务协议》",
                         style = type.caption.copy(textDecoration = TextDecoration.Underline),
                         color = colors.ink3,
                         modifier = Modifier
@@ -308,7 +308,7 @@ fun WelcomeAuthScreen(
                     )
                     Text(text = " 与 ", style = type.caption, color = colors.ink3)
                     Text(
-                        text = "《隐私说明》",
+                        text = "《隐私政策》",
                         style = type.caption.copy(textDecoration = TextDecoration.Underline),
                         color = colors.ink3,
                         modifier = Modifier
@@ -348,27 +348,14 @@ fun WelcomeAuthScreen(
 
     if (showTerms) {
         LegalDocumentSheet(
-            title = "服务条款",
-            paragraphs = listOf(
-                "Sondy 是一款本地优先的有声书生成工具。你导入的 TXT 小说、生成的剧本、音频与工程文件仅保存在本机。",
-                "账户、订阅权益与使用额度等必要业务数据由 Sondy 服务端处理，不包含作品内容。",
-                "使用内置模型生成时，待处理的文本会发送至对应的模型服务，请勿视为完全离线。",
-                "订阅包含对应档位的使用额度，额度不是现金、代币或可提现余额。",
-                "订阅到期后，你仍然可以收听和导出已经生成的本地音频。",
-            ),
+            document = SondyLegalDocuments.termsOfService,
             onDismiss = { showTerms = false },
         )
     }
 
     if (showPrivacy) {
         LegalDocumentSheet(
-            title = "隐私说明",
-            paragraphs = listOf(
-                "GitHub 登录仅用于识别账户，不读取仓库、Issue 或私有数据。",
-                "作品与音频只写入本机存储；卸载应用或清除数据会一并删除，且没有云端备份。",
-                "账户、订阅与使用额度数据由 Sondy 服务端保存，不包含作品内容。",
-                "自定义模型的 API 密钥保存在本机 Android Keystore 加密存储中，不会上传至 Sondy。",
-            ),
+            document = SondyLegalDocuments.privacyPolicy,
             onDismiss = { showPrivacy = false },
         )
     }
@@ -424,8 +411,7 @@ fun AuthWelcomeSuccessOverlay(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LegalDocumentSheet(
-    title: String,
-    paragraphs: List<String>,
+    document: LegalDocument,
     onDismiss: () -> Unit,
 ) {
     val colors = SondyTheme.colors
@@ -438,18 +424,45 @@ fun LegalDocumentSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 560.dp)
                 .navigationBarsPadding()
                 .padding(horizontal = 22.dp)
                 .padding(bottom = 28.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(text = title, fontFamily = type.serifFamily, fontSize = 22.sp, color = colors.ink)
-            paragraphs.forEach { p ->
-                Text(text = p, style = type.body, color = colors.ink2)
+            Text(text = document.title, fontFamily = type.serifFamily, fontSize = 22.sp, color = colors.ink)
+            Text(
+                text = "版本 ${document.version} · 生效日期：${document.effectiveDate}",
+                style = type.caption,
+                color = colors.ink3,
+            )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.accentSoft,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = document.summaryHighlight,
+                    style = type.caption.copy(lineHeight = 19.sp),
+                    color = colors.ink,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+            document.sections.forEach { sec ->
+                Text(
+                    text = "${sec.number}  ${sec.title}",
+                    fontFamily = type.serifFamily,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.ink,
+                )
+                sec.paragraphs.forEach { p ->
+                    Text(text = p, style = type.body.copy(fontSize = 14.sp, lineHeight = 22.sp), color = colors.ink2)
+                }
             }
             Spacer(Modifier.height(8.dp))
-            SondyButton(text = "知道了", onClick = onDismiss, style = ButtonStyle.PRIMARY, modifier = Modifier.fillMaxWidth())
+            SondyButton(text = "我已阅读并了解", onClick = onDismiss, style = ButtonStyle.PRIMARY, modifier = Modifier.fillMaxWidth())
         }
     }
 }

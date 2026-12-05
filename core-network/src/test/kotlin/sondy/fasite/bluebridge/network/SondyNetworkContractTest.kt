@@ -376,4 +376,26 @@ class SondyNetworkContractTest {
         assertEquals(ApiErrorCode.ACCOUNT_BANNED, fail.code)
         assertNotNull(tokenStore.current)
     }
+
+    @Test
+    fun payOrderWithRedemptionParsesQuoteStaleAndSendsIdempotencyKey() = runTest {
+        tokenStore.current = StoredTokens("at_1", "rt_1", "2026-12-05T09:00:00Z", "2027-01-05T09:00:00Z", "u_1")
+        server.enqueue(
+            MockResponse().setResponseCode(409).setBody(
+                """{"error":{"code":"QUOTE_STALE","message":"订阅状态已变化，请重新报价后再支付","details":{"expectedRevision":1,"actualRevision":2}},"requestId":"req_stale","serverTime":"2026-12-05T12:00:00Z"}""",
+            ),
+        )
+        val res = api.payOrderWithRedemption(
+            orderId = "ord_123",
+            code = "ABCD-EFGH-1234",
+            idempotencyKey = "idem-pay-12345678",
+        )
+        assertTrue(res is ApiResult.Failure)
+        val fail = res as ApiResult.Failure
+        assertEquals(409, fail.httpStatus)
+        assertEquals(ApiErrorCode.QUOTE_STALE, fail.code)
+        val req = server.takeRequest()
+        assertEquals("/v1/orders/ord_123/pay/redemption", req.path)
+        assertEquals("idem-pay-12345678", req.getHeader("Idempotency-Key"))
+    }
 }

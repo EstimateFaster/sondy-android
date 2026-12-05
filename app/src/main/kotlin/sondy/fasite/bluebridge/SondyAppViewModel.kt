@@ -105,13 +105,13 @@ data class SondyUiState(
         get() = accountBanned || user?.parsedStatus == UserStatus.BANNED
 
     val commerceEnabled: Boolean
-        get() = (meta?.features?.commerceEnabled ?: false) &&
+        get() = (appConfig?.features?.commerceEnabled ?: meta?.features?.commerceEnabled ?: false) &&
             !(appConfig?.maintenance?.purchase ?: false) &&
             !(appConfig?.maintenance?.global ?: false) &&
             !isAccountBanned
 
     val builtinGenerationEnabled: Boolean
-        get() = (meta?.features?.builtinGenerationEnabled ?: false) &&
+        get() = (appConfig?.features?.builtinGenerationEnabled ?: meta?.features?.builtinGenerationEnabled ?: false) &&
             !(appConfig?.maintenance?.global ?: false)
 
     val canCustomModels: Boolean
@@ -633,6 +633,15 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
 
     // --- Commercial Orders & Redemption Payment ---
 
+    fun refreshCommerceData() {
+        viewModelScope.launch {
+            refreshAllRemoteData()
+            if (_uiState.value.isSignedIn) {
+                loadOrders(loadMore = false)
+            }
+        }
+    }
+
     fun startCheckout(action: SubscriptionActionType, targetPlan: PlanId) {
         viewModelScope.launch {
             _uiState.update {
@@ -757,6 +766,23 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                                     )
                                 }
                             }
+                        }
+                    } else if (payRes.code == ApiErrorCode.QUOTE_STALE || payRes.code == ApiErrorCode.QUOTE_EXPIRED) {
+                        // Cloud rechecked subscription revision before redemption (f7160d8):
+                        // require fresh quote and sync latest subscription/plans immediately.
+                        refreshAllRemoteData()
+                        _uiState.update {
+                            it.copy(
+                                checkout = it.checkout?.copy(
+                                    order = null,
+                                    quote = null,
+                                    submittingPayment = false,
+                                    quoteNeedsRefresh = true,
+                                    orderIdempotencyKey = UUID.randomUUID().toString(),
+                                    payIdempotencyKey = UUID.randomUUID().toString(),
+                                    errorMessage = payRes.userFacingMessage(),
+                                ),
+                            )
                         }
                     } else {
                         // Rotate payment idempotency key only when invalid redemption code rejected cleanly

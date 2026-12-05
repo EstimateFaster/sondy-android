@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -55,6 +56,9 @@ object SondyRoutes {
     const val MODELS = "models"
     const val SETTINGS = "settings"
     const val ANNOUNCEMENTS = "announcements"
+    const val ABOUT = "about"
+    const val TERMS = "terms"
+    const val PRIVACY = "privacy"
 
     fun book(bookId: String) = "book/$bookId"
     fun generating(bookId: String) = "generating/$bookId"
@@ -109,7 +113,11 @@ fun SondyAppRoot(
     }
 
     SondyAppTheme(themeMode = uiState.prefs.themeMode) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SondyTheme.colors.paper),
+        ) {
             if (!uiState.isSignedIn) {
                 WelcomeAuthScreen(
                     authBusy = uiState.authBusy,
@@ -245,11 +253,20 @@ private fun SignedInScaffold(
     val showMiniPlayer = playerState.hasActiveTrack && playerState.cover != null &&
         (currentRoute == SondyRoutes.LIBRARY || currentRoute.startsWith("book/"))
 
-    val isTabRoute: (String?) -> Boolean = { r ->
-        r == SondyRoutes.HOME || r == SondyRoutes.LIBRARY || r == SondyRoutes.PROFILE
+    val tabOrder: (String?) -> Int? = { r ->
+        when (r) {
+            SondyRoutes.HOME -> 0
+            SondyRoutes.LIBRARY -> 1
+            SondyRoutes.PROFILE -> 2
+            else -> null
+        }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SondyTheme.colors.paper),
+    ) {
         SondyPredictiveBackContainer(
             enabled = currentTab == null && navController.previousBackStackEntry != null,
             onBack = {
@@ -262,39 +279,49 @@ private fun SignedInScaffold(
             NavHost(
                 navController = navController,
                 startDestination = SondyRoutes.HOME,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(SondyTheme.colors.paper),
                 enterTransition = {
                     val target = targetState.destination.route
                     val initial = initialState.destination.route
+                    val fromIdx = tabOrder(initial)
+                    val toIdx = tabOrder(target)
                     when {
                         target == SondyRoutes.PLAYER -> SondyMotion.modalEnter()
-                        isTabRoute(initial) && isTabRoute(target) -> SondyMotion.tabEnter()
+                        fromIdx != null && toIdx != null -> SondyMotion.tabSlideEnter(if (toIdx >= fromIdx) 1 else -1)
                         else -> SondyMotion.pushEnter()
                     }
                 },
                 exitTransition = {
                     val target = targetState.destination.route
                     val initial = initialState.destination.route
+                    val fromIdx = tabOrder(initial)
+                    val toIdx = tabOrder(target)
                     when {
                         target == SondyRoutes.PLAYER -> SondyMotion.pushExit()
-                        isTabRoute(initial) && isTabRoute(target) -> SondyMotion.tabExit()
+                        fromIdx != null && toIdx != null -> SondyMotion.tabSlideExit(if (toIdx >= fromIdx) 1 else -1)
                         else -> SondyMotion.pushExit()
                     }
                 },
                 popEnterTransition = {
                     val initial = initialState.destination.route
                     val target = targetState.destination.route
+                    val fromIdx = tabOrder(initial)
+                    val toIdx = tabOrder(target)
                     when {
-                        isTabRoute(initial) && isTabRoute(target) -> SondyMotion.tabEnter()
+                        fromIdx != null && toIdx != null -> SondyMotion.tabSlideEnter(if (toIdx >= fromIdx) 1 else -1)
                         else -> SondyMotion.popEnter()
                     }
                 },
                 popExitTransition = {
                     val initial = initialState.destination.route
                     val target = targetState.destination.route
+                    val fromIdx = tabOrder(initial)
+                    val toIdx = tabOrder(target)
                     when {
                         initial == SondyRoutes.PLAYER -> SondyMotion.modalExit()
-                        isTabRoute(initial) && isTabRoute(target) -> SondyMotion.tabExit()
+                        fromIdx != null && toIdx != null -> SondyMotion.tabSlideExit(if (toIdx >= fromIdx) 1 else -1)
                         else -> SondyMotion.popExit()
                     }
                 },
@@ -527,10 +554,15 @@ private fun SignedInScaffold(
                     uiState = uiState,
                     serverClock = viewModel.serverClock,
                     onBack = { navController.popBackStack() },
+                    onRefresh = { viewModel.refreshCommerceData() },
                     onOpenUsage = { navController.navigate(SondyRoutes.USAGE) },
                     onOpenOrders = {
                         viewModel.loadOrders(false)
                         navController.navigate(SondyRoutes.ORDERS)
+                    },
+                    onOpenRedeem = {
+                        viewModel.loadOrders(false)
+                        navController.navigate(SondyRoutes.REDEEM)
                     },
                     onStartCheckout = { action, plan ->
                         viewModel.startCheckout(action, plan)
@@ -593,11 +625,17 @@ private fun SignedInScaffold(
                 RedeemEntryScreen(
                     uiState = uiState,
                     onBack = { navController.popBackStack() },
+                    onRefresh = { viewModel.refreshCommerceData() },
                     onOpenSubscription = { navController.navigate(SondyRoutes.SUBSCRIPTION) },
+                    onStartCheckout = { action, plan ->
+                        viewModel.startCheckout(action, plan)
+                        navController.navigate(SondyRoutes.CHECKOUT)
+                    },
                     onOpenOrderCheckout = { ord ->
                         viewModel.resumeExistingOrderForPayment(ord)
                         navController.navigate(SondyRoutes.CHECKOUT)
                     },
+                    onCancelOrder = { viewModel.cancelPendingOrder(it) },
                 )
             }
 
@@ -646,7 +684,33 @@ private fun SignedInScaffold(
                         viewModel.loadOrders(false)
                         navController.navigate(SondyRoutes.REDEEM)
                     },
+                    onOpenAbout = { navController.navigate(SondyRoutes.ABOUT) },
+                    onOpenPrivacy = { navController.navigate(SondyRoutes.PRIVACY) },
+                    onOpenTerms = { navController.navigate(SondyRoutes.TERMS) },
                     onLogout = { viewModel.logout() },
+                )
+            }
+
+            composable(SondyRoutes.ABOUT) {
+                AboutScreen(
+                    uiState = uiState,
+                    onBack = { navController.popBackStack() },
+                    onOpenTerms = { navController.navigate(SondyRoutes.TERMS) },
+                    onOpenPrivacy = { navController.navigate(SondyRoutes.PRIVACY) },
+                )
+            }
+
+            composable(SondyRoutes.TERMS) {
+                LegalDocumentScreen(
+                    document = SondyLegalDocuments.termsOfService,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+
+            composable(SondyRoutes.PRIVACY) {
+                LegalDocumentScreen(
+                    document = SondyLegalDocuments.privacyPolicy,
+                    onBack = { navController.popBackStack() },
                 )
             }
 

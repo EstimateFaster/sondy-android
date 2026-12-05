@@ -72,13 +72,16 @@ fun HomeScreen(
     val type = SondyTheme.typography
     val exhausted = uiState.exhaustedQuotaWindows
     val low = uiState.lowQuotaWindows
-    val timeGreeting = remember {
-        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
-            in 5..11 -> "晨间听书"
-            in 12..17 -> "午后有声时光"
-            in 18..22 -> "晚间有声剧场"
-            else -> "深夜轻听"
+    val timeGreeting = remember(uiState.user?.githubLogin) {
+        val period = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+            in 5..11 -> "早上好"
+            in 12..13 -> "中午好"
+            in 14..17 -> "下午好"
+            in 18..22 -> "晚上好"
+            else -> "夜深了"
         }
+        val name = uiState.user?.githubLogin?.trim().orEmpty()
+        if (name.isNotEmpty()) "$period，$name" else period
     }
 
     LazyColumn(
@@ -101,12 +104,17 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
                     SondyWordmark(width = 78.dp)
                     Text(
                         text = timeGreeting,
-                        style = type.caption.copy(fontSize = 11.5.sp),
-                        color = colors.ink3,
+                        style = type.caption.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        color = colors.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 when {

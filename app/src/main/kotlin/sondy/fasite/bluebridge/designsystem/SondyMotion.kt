@@ -121,12 +121,35 @@ object SondyMotion {
             animationSpec = tween(160, easing = Emphasized),
         )
 
-    fun tabEnter(): EnterTransition =
-        fadeIn(tween(TAB_MS, easing = Emphasized)) +
-            slideInVertically(tween(TAB_MS, easing = ExpressiveSnap)) { (it * 0.018f).toInt() }
+    /**
+     * Directional Shared-Axis X tab transition over a solid paper backdrop —
+     * zero black flash, smooth spatial orientation between Home / Library / Profile.
+     */
+    fun tabSlideEnter(direction: Int): EnterTransition {
+        val sign = if (direction >= 0) 1 else -1
+        return slideInHorizontally(
+            animationSpec = tween(220, easing = Emphasized),
+            initialOffsetX = { w -> (w * 0.09f * sign).toInt() },
+        ) + fadeIn(
+            animationSpec = tween(190, easing = Emphasized),
+            initialAlpha = 0.25f,
+        )
+    }
 
-    fun tabExit(): ExitTransition =
-        fadeOut(tween(130, easing = Emphasized))
+    fun tabSlideExit(direction: Int): ExitTransition {
+        val sign = if (direction >= 0) -1 else 1
+        return slideOutHorizontally(
+            animationSpec = tween(200, easing = Emphasized),
+            targetOffsetX = { w -> (w * 0.06f * sign).toInt() },
+        ) + fadeOut(
+            animationSpec = tween(160, easing = Emphasized),
+            targetAlpha = 0.0f,
+        )
+    }
+
+    fun tabEnter(): EnterTransition = tabSlideEnter(1)
+
+    fun tabExit(): ExitTransition = tabSlideExit(1)
 
     fun modalEnter(): EnterTransition =
         slideInVertically(
