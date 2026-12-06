@@ -228,8 +228,8 @@ object AndroidBookExporter {
     ) {
         val rawM4a = File(workDir, ".export-aac-${System.nanoTime()}.m4a")
         val finalM4b = File(workDir, ".export-chapters-${System.nanoTime()}.m4b")
-        var codec: MediaCodec? = null
-        var muxer: MediaMuxer? = null
+        var codecRef: MediaCodec? = null
+        var muxerRef: MediaMuxer? = null
         var muxerStarted = false
         try {
             val format = MediaFormat.createAudioFormat(
@@ -241,11 +241,13 @@ object AndroidBookExporter {
                 setInteger(MediaFormat.KEY_BIT_RATE, AAC_BITRATE)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32 * 1024)
             }
-            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            codec.start()
+            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            codecRef = enc
+            enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            enc.start()
 
-            muxer = MediaMuxer(rawM4a.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val mux = MediaMuxer(rawM4a.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxerRef = mux
             var trackIndex = -1
             val bufferInfo = MediaCodec.BufferInfo()
             var totalSamplesEncoded = 0L
@@ -253,27 +255,27 @@ object AndroidBookExporter {
 
             fun drainEncoder(endOfStream: Boolean) {
                 while (true) {
-                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
+                    val outIdx = enc.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) break
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (muxerStarted) throw IllegalStateException("AAC format changed twice")
-                            trackIndex = muxer.addTrack(codec.outputFormat)
-                            muxer.start()
+                            trackIndex = mux.addTrack(enc.outputFormat)
+                            mux.start()
                             muxerStarted = true
                         }
                         outIdx >= 0 -> {
-                            val outBuf = codec.getOutputBuffer(outIdx)
+                            val outBuf = enc.getOutputBuffer(outIdx)
                             if (outBuf != null && bufferInfo.size > 0 && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                                 if (muxerStarted && trackIndex >= 0) {
                                     outBuf.position(bufferInfo.offset)
                                     outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                    muxer.writeSampleData(trackIndex, outBuf, bufferInfo)
+                                    mux.writeSampleData(trackIndex, outBuf, bufferInfo)
                                 }
                             }
-                            codec.releaseOutputBuffer(outIdx, false)
+                            enc.releaseOutputBuffer(outIdx, false)
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                         }
                     }
@@ -283,18 +285,18 @@ object AndroidBookExporter {
             fun feedPcmShorts(samples: ShortArray, count: Int) {
                 var offset = 0
                 while (offset < count) {
-                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    val inIdx = enc.dequeueInputBuffer(10_000L)
                     if (inIdx < 0) {
                         drainEncoder(false)
                         continue
                     }
-                    val inBuf = codec.getInputBuffer(inIdx)!!
+                    val inBuf = enc.getInputBuffer(inIdx)!!
                     inBuf.clear()
                     val maxShorts = inBuf.capacity() / 2
                     val toWrite = minOf(count - offset, maxShorts)
                     inBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(samples, offset, toWrite)
                     val ptsUs = (totalSamplesEncoded * 1_000_000L) / AudioAssembler.SAMPLE_RATE
-                    codec.queueInputBuffer(inIdx, 0, toWrite * 2, ptsUs, 0)
+                    enc.queueInputBuffer(inIdx, 0, toWrite * 2, ptsUs, 0)
                     totalSamplesEncoded += toWrite
                     offset += toWrite
                     drainEncoder(false)
@@ -318,10 +320,10 @@ object AndroidBookExporter {
             // Signal EOS to AAC encoder
             var eosSent = false
             while (!eosSent) {
-                val inIdx = codec.dequeueInputBuffer(10_000L)
+                val inIdx = enc.dequeueInputBuffer(10_000L)
                 if (inIdx >= 0) {
                     val ptsUs = (totalSamplesEncoded * 1_000_000L) / AudioAssembler.SAMPLE_RATE
-                    codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    enc.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     eosSent = true
                 } else {
                     drainEncoder(false)
@@ -329,14 +331,14 @@ object AndroidBookExporter {
             }
             drainEncoder(true)
 
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
-            codec = null
+            runCatching { enc.stop() }
+            runCatching { enc.release() }
+            codecRef = null
             if (muxerStarted) {
-                runCatching { muxer.stop() }
+                runCatching { mux.stop() }
             }
-            runCatching { muxer.release() }
-            muxer = null
+            runCatching { mux.release() }
+            muxerRef = null
 
             // Inject real Nero chpl chapters + Apple ilst metadata + faststart
             M4bChapterMuxer.muxChapters(
@@ -351,10 +353,10 @@ object AndroidBookExporter {
             destination.flush()
             onProgress(1f)
         } finally {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            if (muxerStarted) runCatching { muxer?.stop() }
-            runCatching { muxer?.release() }
+            runCatching { codecRef?.stop() }
+            runCatching { codecRef?.release() }
+            if (muxerStarted) runCatching { muxerRef?.stop() }
+            runCatching { muxerRef?.release() }
             rawM4a.delete()
             finalM4b.delete()
         }

@@ -55,9 +55,9 @@ import sondy.fasite.bluebridge.data.db.SondyDatabase
 import sondy.fasite.bluebridge.data.db.TaskEntity
 import sondy.fasite.bluebridge.data.security.SecureModelKeyStore
 import sondy.fasite.bluebridge.data.storage.LocalStorageManager
-import sondy.fasite.bluebridge.network.ApiErrorCode
 import sondy.fasite.bluebridge.network.ApiResult
 import sondy.fasite.bluebridge.network.SondyApiClient
+import sondy.fasite.bluebridge.network.dto.ApiErrorCode
 import sondy.fasite.bluebridge.network.dto.LeaseRequestDto
 import sondy.fasite.bluebridge.network.dto.LeaseSettleRequestDto
 import sondy.fasite.bluebridge.network.dto.LeaseUsageReportDto
@@ -827,7 +827,7 @@ class RealGenerationEngine(
                     maxTokens: Int,
                     temperature: Double,
                 ): LlmChatResponse = llmGate.withPermit {
-                    val key = modelKeyStore.readKey(profile.profileId)
+                    val key = modelKeyStore.readApiKey(profile.profileId)
                         ?: throw ServiceBlockedException("CUSTOM_KEY_MISSING", "自定义模型密钥未配置，请前往「自定义模型」检查")
                     val direct = DirectOpenAiLlmClient(
                         endpointUrl = profile.baseUrl,
@@ -967,7 +967,7 @@ class RealGenerationEngine(
         }
 
         if (!profile.isBuiltin) {
-            val key = modelKeyStore.readKey(profile.profileId)
+            val key = modelKeyStore.readApiKey(profile.profileId)
                 ?: throw ServiceBlockedException("CUSTOM_KEY_MISSING", "自定义语音服务密钥未配置")
             val customClient = FishTtsClient(
                 endpointUrl = profile.baseUrl,
