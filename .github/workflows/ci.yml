@@ -46,7 +46,7 @@ jobs:
           fi
 
       - name: Run JVM & Contract Unit Tests
-        run: ./gradlew :engine-contract:test :core-network:testDebugUnitTest :core-data:testDebugUnitTest :app:testDebugUnitTest --stacktrace
+        run: ./gradlew :engine-contract:test :core-engine:test :core-network:testDebugUnitTest :core-data:testDebugUnitTest :app:testDebugUnitTest --stacktrace
 
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug :core-network:lintDebug :core-data:lintDebug --stacktrace

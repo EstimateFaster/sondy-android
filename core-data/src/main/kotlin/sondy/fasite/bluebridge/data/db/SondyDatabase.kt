@@ -128,11 +128,47 @@ interface RoleBindingDao {
     @Query("SELECT * FROM role_bindings WHERE bookId = :bookId ORDER BY lineCount DESC, roleName ASC")
     fun observeRoles(bookId: String): Flow<List<RoleBindingEntity>>
 
+    @Query("SELECT * FROM role_bindings WHERE bookId = :bookId ORDER BY lineCount DESC, roleName ASC")
+    suspend fun getRolesSync(bookId: String): List<RoleBindingEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRoles(roles: List<RoleBindingEntity>)
 
     @Query("UPDATE role_bindings SET voiceId = :voiceId, voiceName = :voiceName, voiceMeta = :voiceMeta WHERE bindingId = :bindingId")
     suspend fun updateRoleVoice(bindingId: String, voiceId: String, voiceName: String, voiceMeta: String)
+
+    @Query("DELETE FROM role_bindings WHERE bookId = :bookId")
+    suspend fun deleteRolesForBook(bookId: String)
+}
+
+@Dao
+interface CharacterRegistryDao {
+    @Query("SELECT * FROM character_registry WHERE bookId = :bookId LIMIT 1")
+    suspend fun getSnapshot(bookId: String): CharacterRegistryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSnapshot(entity: CharacterRegistryEntity)
+
+    @Query("DELETE FROM character_registry WHERE bookId = :bookId")
+    suspend fun deleteSnapshot(bookId: String)
+}
+
+@Dao
+interface ChapterArtifactDao {
+    @Query("SELECT * FROM chapter_artifacts WHERE chapterId = :chapterId LIMIT 1")
+    suspend fun getArtifact(chapterId: String): ChapterArtifactEntity?
+
+    @Query("SELECT * FROM chapter_artifacts WHERE bookId = :bookId")
+    suspend fun getArtifactsForBook(bookId: String): List<ChapterArtifactEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertArtifact(artifact: ChapterArtifactEntity)
+
+    @Query("UPDATE chapter_artifacts SET planPath = NULL, audioStatus = 'PENDING', updatedAt = :updatedAt WHERE bookId = :bookId AND audioStatus != 'DONE'")
+    suspend fun invalidateUnfinishedPlans(bookId: String, updatedAt: Long)
+
+    @Query("DELETE FROM chapter_artifacts WHERE chapterId = :chapterId")
+    suspend fun deleteArtifact(chapterId: String)
 }
 
 @Dao
@@ -179,8 +215,10 @@ interface PlaybackStateDao {
         RoleBindingEntity::class,
         ModelProfileEntity::class,
         PlaybackStateEntity::class,
+        CharacterRegistryEntity::class,
+        ChapterArtifactEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class SondyDatabase : RoomDatabase() {
@@ -190,6 +228,8 @@ abstract class SondyDatabase : RoomDatabase() {
     abstract fun roleBindingDao(): RoleBindingDao
     abstract fun modelProfileDao(): ModelProfileDao
     abstract fun playbackStateDao(): PlaybackStateDao
+    abstract fun characterRegistryDao(): CharacterRegistryDao
+    abstract fun chapterArtifactDao(): ChapterArtifactDao
 
     /**
      * Atomically inserts a book and all its chapters in a single SQLite transaction so
@@ -224,13 +264,47 @@ abstract class SondyDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `character_registry` (
+                        `bookId` TEXT NOT NULL,
+                        `snapshotJson` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`bookId`),
+                        FOREIGN KEY(`bookId`) REFERENCES `books`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chapter_artifacts` (
+                        `chapterId` TEXT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `chapterSha256` TEXT NOT NULL DEFAULT '',
+                        `irPath` TEXT,
+                        `planPath` TEXT,
+                        `checkpointsJson` TEXT NOT NULL DEFAULT '{}',
+                        `parseStatus` TEXT NOT NULL DEFAULT 'PENDING',
+                        `audioStatus` TEXT NOT NULL DEFAULT 'PENDING',
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`chapterId`),
+                        FOREIGN KEY(`chapterId`) REFERENCES `chapters`(`chapterId`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_chapter_artifacts_bookId` ON `chapter_artifacts` (`bookId`)")
+            }
+        }
+
         fun create(context: Context): SondyDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SondyDatabase::class.java,
                 "sondy_local.db",
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

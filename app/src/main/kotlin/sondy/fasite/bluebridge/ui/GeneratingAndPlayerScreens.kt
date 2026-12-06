@@ -310,7 +310,7 @@ fun GeneratingTaskScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                                TaskState.PAUSED, TaskState.WAITING_QUOTA, TaskState.WAITING_ENTITLEMENT -> {
+                                TaskState.PAUSED, TaskState.WAITING_QUOTA, TaskState.WAITING_NETWORK, TaskState.WAITING_ENTITLEMENT -> {
                                     PanelActionButton(
                                         text = "继续生成",
                                         icon = SondyIconName.Play,

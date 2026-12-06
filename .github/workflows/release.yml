@@ -72,7 +72,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/signing/release.jks"
 
       - name: Run Tests & Release Lint
-        run: ./gradlew :engine-contract:test :core-network:testReleaseUnitTest :core-data:testReleaseUnitTest :app:testReleaseUnitTest :app:lintRelease --stacktrace
+        run: ./gradlew :engine-contract:test :core-engine:test :core-network:testReleaseUnitTest :core-data:testReleaseUnitTest :app:testReleaseUnitTest :app:lintRelease --stacktrace
 
       - name: Assemble Signed Release APK
         env:
@@ -133,10 +133,10 @@ jobs:
           body: |
             ## Sondy Android ${{ github.event.inputs.tag || github.ref_name }}
 
-            > **说明**：正式生产配置包（包名 `sondy.fasite.bluebridge`，对接 `https://sondy.fasite.cc`），已移除临时 staging 变体，包含全新灵动动效、Android 预测返回（Predictive Back）与视觉交互重构；不包含核心有声书生成引擎。
+            > **说明**：Sondy 核心有声书生成引擎集成预发布版（包名 `sondy.fasite.bluebridge`，对接 `https://sondy.fasite.cc`）。原生 Kotlin 稀疏标注编译引擎（`PROTOCOL_V1` + `p2`）、Story Forge 63 音色池、直连 DeepSeek V4.1 Flash / Fish Audio 免费 TTS、云端混合加密凭据租约、后台多书并行与逐章播放、MP3 128k / M4B 章节目录导出。
 
             ### 产物清单
-            - `sondy-android-*-release.apk`：正式签名包，对接 `https://sondy.fasite.cc`，仅包含 `DisabledGenerationEngine`。
+            - `sondy-android-*-release.apk`：CI 正式签名包（纯原生 Kotlin 引擎，不含调试/Mock 代码）。
             - `SHA256SUMS.txt`：APK 校验摘要。
           files: |
             build/release-dist/*.apk

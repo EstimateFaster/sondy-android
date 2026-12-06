@@ -445,3 +445,110 @@ data class VoiceDto(
     val sortOrder: Int = 0,
     val enabled: Boolean = true,
 )
+
+// --- E04 Direct-Generation Credential Lease Control Plane DTOs ---
+
+@Serializable
+data class LeaseRequestDto(
+    val providerKind: String, // "llm" | "tts"
+    val estimatedUnits: Int,
+    val estimatedChars: Int? = null,
+    val clientPublicKeySpkiBase64: String,
+    val deviceId: String? = null,
+    val clientVersion: String? = null,
+)
+
+@Serializable
+data class EncryptedLeaseEnvelopeDto(
+    val algorithm: String,
+    val wrappedKey: String,
+    val iv: String,
+    val ciphertext: String,
+    val aad: String,
+)
+
+@Serializable
+data class LeaseBudgetDto(
+    val maxUnits: Int = 0,
+    val maxConcurrency: Int = 2,
+    val timeoutMs: Int = 60_000,
+)
+
+@Serializable
+data class GenerationLeaseDto(
+    val leaseId: String,
+    val providerKind: String,
+    val provider: String,
+    val model: String,
+    val baseUrl: String,
+    val configVersion: Int = 0,
+    val modelRevision: Int = 0,
+    val meteringVersion: String = "metering-v1",
+    val priceVersion: String = "price-v1",
+    val expiresAt: String,
+    val reservedUnits: Int = 0,
+    val replay: Boolean = false,
+    val budget: LeaseBudgetDto = LeaseBudgetDto(),
+    val encryptedEnvelope: EncryptedLeaseEnvelopeDto,
+)
+
+@Serializable
+data class LeaseUsageReportDto(
+    val inputTokens: Int? = null,
+    val cachedInputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val ttsUtf8Bytes: Int? = null,
+    val ttsChars: Int? = null,
+    val requestCount: Int? = null,
+)
+
+@Serializable
+data class LeaseSettleRequestDto(
+    val status: String, // "success" | "failed" | "rate_limited"
+    val durationMs: Int? = null,
+    val errorCode: String? = null,
+    val providerRequestId: String? = null,
+    val usage: LeaseUsageReportDto,
+)
+
+@Serializable
+data class GenerationLeaseSettleDto(
+    val leaseId: String,
+    val status: String = "SETTLED",
+    val replay: Boolean = false,
+    val usageSource: String = "client_reported",
+    val settledUnits: Int = 0,
+    val releasedUnits: Int = 0,
+    val estimatedCostMicrominor: Long? = null,
+    val quota: QuotaDto? = null,
+)
+
+@Serializable
+data class LeaseReleaseRequestDto(
+    val reason: String? = null,
+)
+
+@Serializable
+data class GenerationLeaseReleaseDto(
+    val leaseId: String,
+    val status: String = "RELEASED",
+    val replay: Boolean = false,
+    val releasedUnits: Int = 0,
+    val quota: QuotaDto? = null,
+)
+
+@Serializable
+data class GenerationLeaseStatusDto(
+    val leaseId: String,
+    val status: String,
+    val providerKind: String,
+    val provider: String = "",
+    val model: String = "",
+    val reservedUnits: Int = 0,
+    val settledUnits: Int? = null,
+    val releasedUnits: Int? = null,
+    val createdAt: String = "",
+    val expiresAt: String = "",
+    val resolvedAt: String? = null,
+    val errorCode: String? = null,
+)

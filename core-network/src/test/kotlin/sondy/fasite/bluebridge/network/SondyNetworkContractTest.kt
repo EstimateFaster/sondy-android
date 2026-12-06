@@ -300,7 +300,7 @@ class SondyNetworkContractTest {
         assertTrue("openapi.json contract must exist in repository", file != null)
         val root = Json.parseToJsonElement(file!!.readText()).jsonObject
         val paths = root["paths"]!!.jsonObject.keys
-        assertEquals(99, paths.size)
+        assertEquals(104, paths.size)
 
         val requiredAppPaths = listOf(
             "/health/live",
@@ -327,6 +327,10 @@ class SondyNetworkContractTest {
             "/v1/generation/llm",
             "/v1/generation/tts",
             "/v1/generation/requests/{requestId}",
+            "/v1/generation/leases",
+            "/v1/generation/leases/{leaseId}",
+            "/v1/generation/leases/{leaseId}/settle",
+            "/v1/generation/leases/{leaseId}/release",
         )
         requiredAppPaths.forEach { p ->
             assertTrue("Missing contract path $p", paths.contains(p))
@@ -397,5 +401,90 @@ class SondyNetworkContractTest {
         val req = server.takeRequest()
         assertEquals("/v1/orders/ord_123/pay/redemption", req.path)
         assertEquals("idem-pay-12345678", req.getHeader("Idempotency-Key"))
+    }
+
+    @Test
+    fun generationLeaseLifecycleEndpointsSendIdempotencyAndParseEnvelopes() = runTest {
+        tokenStore.current = StoredTokens("at_1", "rt_1", "2026-12-06T09:00:00Z", "2027-01-06T09:00:00Z", "u_1")
+        server.enqueue(
+            MockResponse().setResponseCode(201).setBody(
+                """
+                {
+                  "data": {
+                    "leaseId": "lse_abc123",
+                    "providerKind": "llm",
+                    "provider": "deepseek",
+                    "model": "deepseek-flash",
+                    "baseUrl": "https://api.deepseek.com/v1/chat/completions",
+                    "configVersion": 3,
+                    "modelRevision": 2,
+                    "meteringVersion": "metering-v1",
+                    "priceVersion": "price-v1",
+                    "expiresAt": "2026-12-06T10:05:00Z",
+                    "reservedUnits": 500,
+                    "replay": false,
+                    "budget": {"maxUnits": 500, "maxConcurrency": 2, "timeoutMs": 60000},
+                    "encryptedEnvelope": {
+                      "algorithm": "RSA-OAEP-SHA256+AES-256-GCM",
+                      "wrappedKey": "wk",
+                      "iv": "iv12",
+                      "ciphertext": "ct",
+                      "aad": "sondy-lease-v1|u_1|s_1|lse_abc123|llm|2026-12-06T10:05:00Z"
+                    }
+                  },
+                  "requestId": "req_lse",
+                  "serverTime": "2026-12-06T10:00:00Z"
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "data": {
+                    "leaseId": "lse_abc123",
+                    "status": "SETTLED",
+                    "replay": false,
+                    "usageSource": "client_reported",
+                    "settledUnits": 380,
+                    "releasedUnits": 120,
+                    "estimatedCostMicrominor": 12000,
+                    "quota": {"plan": "go", "policyVersion": "pv_go_1", "windows": []}
+                  },
+                  "requestId": "req_settle",
+                  "serverTime": "2026-12-06T10:00:05Z"
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val leaseRes = api.requestGenerationLease(
+            request = sondy.fasite.bluebridge.network.dto.LeaseRequestDto(
+                providerKind = "llm",
+                estimatedUnits = 500,
+                clientPublicKeySpkiBase64 = "A".repeat(120),
+            ),
+            idempotencyKey = "idem-lease-12345678",
+        )
+        assertTrue(leaseRes is ApiResult.Success)
+        assertEquals("lse_abc123", (leaseRes as ApiResult.Success).data.leaseId)
+        val r1 = server.takeRequest()
+        assertEquals("/v1/generation/leases", r1.path)
+        assertEquals("idem-lease-12345678", r1.getHeader("Idempotency-Key"))
+
+        val settleRes = api.settleGenerationLease(
+            leaseId = "lse_abc123",
+            request = sondy.fasite.bluebridge.network.dto.LeaseSettleRequestDto(
+                status = "success",
+                durationMs = 1200,
+                usage = sondy.fasite.bluebridge.network.dto.LeaseUsageReportDto(
+                    inputTokens = 200,
+                    outputTokens = 60,
+                ),
+            ),
+        )
+        assertTrue(settleRes is ApiResult.Success)
+        assertEquals(380, (settleRes as ApiResult.Success).data.settledUnits)
     }
 }

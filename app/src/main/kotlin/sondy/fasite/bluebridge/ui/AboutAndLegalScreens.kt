@@ -262,7 +262,7 @@ fun AboutScreen(
                                 color = Color(0xFFF4F0E7),
                             )
                             Text(
-                                text = "以 Resonance 纸墨阅读美学打造的原生 Android 有声书客户端。导入本地小说、留存私有书库，让每一次聆听都安静而有质感。",
+                                text = "书库、剧本与作品仅在本地存储；生成时文本直接发送至所选模型服务，云端不代理、不留存任何小说正文与音频。",
                                 style = type.caption.copy(lineHeight = 19.sp),
                                 color = Color(0xB8F4F0E7),
                             )
@@ -389,7 +389,7 @@ fun AboutScreen(
                             color = colors.ink,
                         )
                         Text(
-                            text = "界面字体采用 SIL OFL 1.1 开源许可的 Newsreader、Instrument Sans 与 IBM Plex Mono；应用基于 Kotlin、Jetpack Compose、Material 3、AndroidX Media3 与 Room 原生构建。",
+                            text = "界面字体采用 SIL OFL 1.1 开源许可的 Newsreader、Instrument Sans 与 IBM Plex Mono；音色池分类继承自 Story Forge（MIT License）；本地 MP3 编码采用 jump3r（LGPL-2.1），M4B 封装基于 Android 原生 MediaCodec/MediaMuxer；应用基于 Kotlin、Jetpack Compose、Material 3、AndroidX Media3 与 Room 原生构建。",
                             style = type.caption.copy(lineHeight = 19.sp),
                             color = colors.ink2,
                         )

@@ -528,6 +528,11 @@ private fun SignedInScaffold(
                     hasMiniPlayer = showMiniPlayer,
                     onBack = { navController.popBackStack() },
                     onOpenGenerating = { navController.navigate(SondyRoutes.generating(it)) },
+                    onStartGeneration = { targetBookId ->
+                        viewModel.startGenerationForBook(targetBookId) { bId ->
+                            navController.navigate(SondyRoutes.generating(bId))
+                        }
+                    },
                     onPlayChapter = { bId, chId ->
                         if (viewModel.playBookChapter(bId, chId)) {
                             navController.navigate(SondyRoutes.PLAYER)
@@ -541,8 +546,8 @@ private fun SignedInScaffold(
                         navController.navigate(SondyRoutes.COVER_CROP)
                     },
                     onRenameBook = { id, title -> viewModel.renameBook(id, title) },
-                    onExportAudioToUri = { destUri ->
-                        viewModel.exportBookAudioToUri(context, bookId, destUri) { _, msg ->
+                    onExportAudioToUri = { format, destUri ->
+                        viewModel.exportBookAudioToUri(context, bookId, format, destUri) { _, msg ->
                             viewModel.showToast(msg)
                         }
                     },
@@ -590,7 +595,7 @@ private fun SignedInScaffold(
                     voices = uiState.voices,
                     onBack = { navController.popBackStack() },
                     onAssignNarrator = { v -> viewModel.assignNarratorVoice(bookId, v) },
-                    onAssignRole = { bindId, rName, v -> viewModel.assignRoleVoice(bindId, rName, v) },
+                    onAssignRole = { bindId, rName, v -> viewModel.assignRoleVoice(bookId, bindId, rName, v) },
                     onOpenVoicesLibrary = { navController.navigate(SondyRoutes.VOICES) },
                 )
             }

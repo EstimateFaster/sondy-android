@@ -18,6 +18,7 @@ import sondy.fasite.bluebridge.engine.GenerationEngine
 import sondy.fasite.bluebridge.network.CustomModelConnectionTester
 import sondy.fasite.bluebridge.network.GitHubReleaseChecker
 import sondy.fasite.bluebridge.network.SondyApiClient
+import sondy.fasite.bluebridge.network.dto.QuotaDto
 import sondy.fasite.bluebridge.player.SondyAudioPlayer
 
 class SondyApplication : Application() {
@@ -25,6 +26,8 @@ class SondyApplication : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _sessionInvalidatedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val sessionInvalidatedEvents: SharedFlow<Unit> = _sessionInvalidatedEvents.asSharedFlow()
+    private val _quotaUpdateEvents = MutableSharedFlow<QuotaDto>(extraBufferCapacity = 4)
+    val quotaUpdateEvents: SharedFlow<QuotaDto> = _quotaUpdateEvents.asSharedFlow()
 
     lateinit var database: SondyDatabase
         private set
@@ -56,7 +59,6 @@ class SondyApplication : Application() {
         prefsStore = AppPreferencesStore(this)
         modelTester = CustomModelConnectionTester()
         audioPlayer = SondyAudioPlayer(this, database, storage)
-        generationEngine = EngineBindings.createEngine(database, storage, useMockEngine = BuildConfig.ENABLE_DEBUG_TOOLS)
 
         apiClient = SondyApiClient(
             baseUrl = BuildConfig.CLOUD_BASE_URL,
@@ -65,6 +67,15 @@ class SondyApplication : Application() {
                 _sessionInvalidatedEvents.tryEmit(Unit)
             },
             appVersion = BuildConfig.VERSION_NAME,
+        )
+        generationEngine = EngineBindings.createEngine(
+            context = this,
+            database = database,
+            storage = storage,
+            apiClientProvider = { apiClient },
+            modelKeyStore = modelKeyStore,
+            onQuotaUpdated = { quota -> _quotaUpdateEvents.tryEmit(quota) },
+            useMockEngine = false,
         )
         releaseChecker = GitHubReleaseChecker(
             appVersion = BuildConfig.VERSION_NAME,

@@ -32,6 +32,7 @@ import sondy.fasite.bluebridge.data.db.ChapterEntity
 import sondy.fasite.bluebridge.data.db.RoleBindingEntity
 import sondy.fasite.bluebridge.data.importer.TxtCharsetOption
 import sondy.fasite.bluebridge.designsystem.*
+import sondy.fasite.bluebridge.engine.BookExportFormat
 import sondy.fasite.bluebridge.engine.NarrationMode
 import sondy.fasite.bluebridge.engine.TaskState
 import sondy.fasite.bluebridge.network.dto.VoiceDto
@@ -46,19 +47,21 @@ fun BookDetailScreen(
     hasMiniPlayer: Boolean,
     onBack: () -> Unit,
     onOpenGenerating: (String) -> Unit,
+    onStartGeneration: (String) -> Unit = {},
     onPlayChapter: (String, String?) -> Unit,
     onRetryChapter: (String, String) -> Unit,
     onOpenRoles: (String) -> Unit,
     onRandomizeCover: (String) -> Unit,
     onImportCoverImage: (Uri) -> Unit,
     onRenameBook: (String, String) -> Unit,
-    onExportAudioToUri: (Uri) -> Unit,
+    onExportAudioToUri: (BookExportFormat, Uri) -> Unit,
     onDeleteBook: (String) -> Unit,
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     var showCoverSheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
     var showRenameSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -67,8 +70,11 @@ fun BookDetailScreen(
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) onImportCoverImage(uri)
     }
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
-        if (uri != null) onExportAudioToUri(uri)
+    val exportM4bLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4")) { uri ->
+        if (uri != null) onExportAudioToUri(BookExportFormat.M4B, uri)
+    }
+    val exportMp3Launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mpeg")) { uri ->
+        if (uri != null) onExportAudioToUri(BookExportFormat.MP3, uri)
     }
 
     Column(
@@ -188,17 +194,27 @@ fun BookDetailScreen(
                             onClick = { onPlayChapter(item.book.bookId, null) },
                             modifier = Modifier.weight(1f),
                         )
+                        if (item.chapters.any { it.state != "DONE" && it.state != "EXCLUDED" }) {
+                            SondyButton(
+                                text = "生成剩余",
+                                icon = SondyIconName.Layers,
+                                style = ButtonStyle.SOFT,
+                                onClick = { onStartGeneration(item.book.bookId) },
+                            )
+                        }
                         SondyButton(
                             text = "导出",
                             icon = SondyIconName.Download,
                             style = ButtonStyle.GHOST,
-                            onClick = { exportLauncher.launch("${item.book.title}.wav") },
+                            onClick = { showExportSheet = true },
                         )
                     } else {
-                        Text(
-                            text = "尚未生成可播放音频。核心生成引擎将在后续版本开放。",
-                            style = type.sub,
-                            color = colors.ink3,
+                        SondyButton(
+                            text = "开始生成有声书",
+                            icon = SondyIconName.Layers,
+                            style = ButtonStyle.ACCENT,
+                            onClick = { onStartGeneration(item.book.bookId) },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -343,10 +359,11 @@ fun BookDetailScreen(
                     SondyRow(
                         title = "导出本地音频",
                         icon = SondyIconName.Download,
+                        subtitle = "支持 M4B 有声书（含章节）或 MP3",
                         enabled = item.doneCount > 0,
                         onClick = {
                             showMoreSheet = false
-                            exportLauncher.launch("${item.book.title}.wav")
+                            showExportSheet = true
                         },
                     )
                     SondyRow(title = "删除作品", icon = SondyIconName.Trash, danger = true, onClick = {
@@ -354,6 +371,50 @@ fun BookDetailScreen(
                         showDeleteConfirm = true
                     })
                     Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
+        // Export Format Sheet (M4B with chapters / MP3 128k)
+        if (showExportSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showExportSheet = false },
+                containerColor = colors.surface2,
+                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 22.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("导出本地音频", fontFamily = type.serifFamily, fontSize = 21.sp, color = colors.ink)
+                    Text(
+                        "将已完成的 ${item.doneCount} 章音频导出到设备存储，所有转换均在本地完成。",
+                        style = type.caption,
+                        color = colors.ink3,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    SondyRow(
+                        title = "M4B 有声书",
+                        icon = SondyIconName.Book,
+                        subtitle = "含真实章节目录 · AAC 96k · 适合长篇听书",
+                        onClick = {
+                            showExportSheet = false
+                            exportM4bLauncher.launch("${item.book.title}.m4b")
+                        },
+                    )
+                    SondyRow(
+                        title = "MP3 音频",
+                        icon = SondyIconName.Headphones,
+                        subtitle = "128k 通用格式 · 兼容所有播放器",
+                        onClick = {
+                            showExportSheet = false
+                            exportMp3Launcher.launch("${item.book.title}.mp3")
+                        },
+                    )
+                    Spacer(Modifier.height(10.dp))
                 }
             }
         }

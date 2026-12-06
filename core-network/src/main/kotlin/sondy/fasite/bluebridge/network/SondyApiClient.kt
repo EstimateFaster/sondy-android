@@ -284,6 +284,55 @@ class SondyApiClient(
         )
     }
 
+    // --- Direct-Generation Credential Leases (Content-Free Control Plane) ---
+
+    suspend fun requestGenerationLease(
+        request: LeaseRequestDto,
+        idempotencyKey: String = UUID.randomUUID().toString(),
+    ): ApiResult<GenerationLeaseDto> {
+        require(idempotencyKey.length in 8..200) { "Idempotency-Key must be 8..200 chars" }
+        return executeEnvelope(
+            method = "POST",
+            path = "/v1/generation/leases",
+            bodyJson = json.encodeToString(LeaseRequestDto.serializer(), request),
+            requiresAuth = true,
+            idempotencyKey = idempotencyKey,
+            serializer = GenerationLeaseDto.serializer(),
+        )
+    }
+
+    suspend fun settleGenerationLease(
+        leaseId: String,
+        request: LeaseSettleRequestDto,
+    ): ApiResult<GenerationLeaseSettleDto> =
+        executeEnvelope(
+            method = "POST",
+            path = "/v1/generation/leases/$leaseId/settle",
+            bodyJson = json.encodeToString(LeaseSettleRequestDto.serializer(), request),
+            requiresAuth = true,
+            serializer = GenerationLeaseSettleDto.serializer(),
+        )
+
+    suspend fun releaseGenerationLease(
+        leaseId: String,
+        reason: String? = null,
+    ): ApiResult<GenerationLeaseReleaseDto> =
+        executeEnvelope(
+            method = "POST",
+            path = "/v1/generation/leases/$leaseId/release",
+            bodyJson = json.encodeToString(LeaseReleaseRequestDto.serializer(), LeaseReleaseRequestDto(reason)),
+            requiresAuth = true,
+            serializer = GenerationLeaseReleaseDto.serializer(),
+        )
+
+    suspend fun getGenerationLease(leaseId: String): ApiResult<GenerationLeaseStatusDto> =
+        executeEnvelope(
+            method = "GET",
+            path = "/v1/generation/leases/$leaseId",
+            requiresAuth = true,
+            serializer = GenerationLeaseStatusDto.serializer(),
+        )
+
     // --- Single-flight Token Refresh ---
 
     suspend fun refreshSessionSingleFlight(failedAccessToken: String?): Boolean =

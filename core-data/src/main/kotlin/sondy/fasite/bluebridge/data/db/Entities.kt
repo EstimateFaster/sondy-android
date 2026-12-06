@@ -151,3 +151,52 @@ data class PlaybackStateEntity(
     val speed: Float = 1.0f,
     val updatedAt: Long,
 )
+
+/**
+ * Per-book persisted character registry snapshot (stable cNNN IDs, aliases, locked voices,
+ * merge redirects, manual overrides). Stored locally only; never uploaded to Cloud.
+ */
+@Entity(
+    tableName = "character_registry",
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["bookId"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class CharacterRegistryEntity(
+    @PrimaryKey val bookId: String,
+    val snapshotJson: String,
+    val updatedAt: Long,
+)
+
+/**
+ * Per-chapter script IR, render plan, and chunk checkpoint persistence for crash recovery
+ * and failed-chapter-only retries without re-compiling completed chunks.
+ */
+@Entity(
+    tableName = "chapter_artifacts",
+    foreignKeys = [
+        ForeignKey(
+            entity = ChapterEntity::class,
+            parentColumns = ["chapterId"],
+            childColumns = ["chapterId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["bookId"])],
+)
+data class ChapterArtifactEntity(
+    @PrimaryKey val chapterId: String,
+    val bookId: String,
+    val chapterSha256: String = "",
+    val irPath: String? = null,
+    val planPath: String? = null,
+    val checkpointsJson: String = "{}",
+    val parseStatus: String = "PENDING", // PENDING, COMPILING, DONE, FAILED
+    val audioStatus: String = "PENDING", // PENDING, SYNTHESIZING, DONE, FAILED
+    val updatedAt: Long,
+)

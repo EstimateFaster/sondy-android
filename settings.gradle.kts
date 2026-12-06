@@ -23,6 +23,7 @@ dependencyResolutionManagement {
 rootProject.name = "sondy-android"
 
 include(":engine-contract")
+include(":core-engine")
 include(":core-network")
 include(":core-data")
 include(":app")

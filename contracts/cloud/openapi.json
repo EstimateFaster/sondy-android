@@ -29,6 +29,9 @@
       "name": "Generation (disabled)"
     },
     {
+      "name": "Generation Leases"
+    },
+    {
       "name": "Health"
     },
     {
@@ -4873,6 +4876,66 @@
         }
       }
     },
+    "/v1/admin/voices/sync-story-forge": {
+      "post": {
+        "operationId": "post_v1_admin_voices_sync_story_forge",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "创建/执行 /v1/admin/voices/sync-story-forge",
+        "description": "实现文件：worker/src/routes/admin/voices.ts. 统一响应信封 { data, requestId, serverTime }；错误 { error:{code,message,details}, requestId, serverTime }。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "写交易/人工调整/批次创建等操作必填；同 key 同参数返回原结果，不同参数 409。",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "description": "Admin 写操作必须携带 GET /v1/admin/session 返回的 csrfToken，并满足 Origin 同源校验。",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "429": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        }
+      }
+    },
     "/v1/admin/voices/{id}": {
       "patch": {
         "operationId": "patch_v1_admin_voices_id",
@@ -5981,6 +6044,223 @@
         "parameters": [
           {
             "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "429": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        }
+      }
+    },
+    "/v1/generation/leases": {
+      "post": {
+        "operationId": "post_v1_generation_leases",
+        "tags": [
+          "Generation Leases"
+        ],
+        "summary": "创建/执行 /v1/generation/leases",
+        "description": "实现文件：worker/src/routes/generation.ts. 统一响应信封 { data, requestId, serverTime }；错误 { error:{code,message,details}, requestId, serverTime }。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "写交易/人工调整/批次创建等操作必填；同 key 同参数返回原结果，不同参数 409。",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "429": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        }
+      }
+    },
+    "/v1/generation/leases/{leaseId}/settle": {
+      "post": {
+        "operationId": "post_v1_generation_leases_leaseId_settle",
+        "tags": [
+          "Generation Leases"
+        ],
+        "summary": "创建/执行 /v1/generation/leases/:leaseId/settle",
+        "description": "实现文件：worker/src/routes/generation.ts. 统一响应信封 { data, requestId, serverTime }；错误 { error:{code,message,details}, requestId, serverTime }。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "leaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "写交易/人工调整/批次创建等操作必填；同 key 同参数返回原结果，不同参数 409。",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "429": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        }
+      }
+    },
+    "/v1/generation/leases/{leaseId}/release": {
+      "post": {
+        "operationId": "post_v1_generation_leases_leaseId_release",
+        "tags": [
+          "Generation Leases"
+        ],
+        "summary": "创建/执行 /v1/generation/leases/:leaseId/release",
+        "description": "实现文件：worker/src/routes/generation.ts. 统一响应信封 { data, requestId, serverTime }；错误 { error:{code,message,details}, requestId, serverTime }。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "leaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "写交易/人工调整/批次创建等操作必填；同 key 同参数返回原结果，不同参数 409。",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "429": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        }
+      }
+    },
+    "/v1/generation/leases/{leaseId}": {
+      "get": {
+        "operationId": "get_v1_generation_leases_leaseId",
+        "tags": [
+          "Generation Leases"
+        ],
+        "summary": "查询 /v1/generation/leases/:leaseId",
+        "description": "实现文件：worker/src/routes/generation.ts. 统一响应信封 { data, requestId, serverTime }；错误 { error:{code,message,details}, requestId, serverTime }。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "leaseId",
             "in": "path",
             "required": true,
             "schema": {

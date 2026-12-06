@@ -183,13 +183,24 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         app.audioPlayer.connect()
         observePreferences()
         observeSessionInvalidation()
+        observeLiveQuotaUpdates()
         bootstrapSession()
+    }
+
+    private fun observeLiveQuotaUpdates() {
+        viewModelScope.launch {
+            app.quotaUpdateEvents.collect { freshQuota ->
+                app.sessionStore.saveCachedQuota(freshQuota)
+                _uiState.update { it.copy(quota = freshQuota, quotaStale = false) }
+            }
+        }
     }
 
     private fun observeSessionInvalidation() {
         viewModelScope.launch {
             app.sessionInvalidatedEvents.collect {
                 if (_uiState.value.isSignedIn) {
+                    (app.generationEngine as? RealGenerationEngine)?.clearSensitiveMemoryOnLogout()
                     app.audioPlayer.stopAndClear()
                     ownerDataJob?.cancel()
                     _uiState.update {
@@ -521,6 +532,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
 
     fun logout() {
         viewModelScope.launch {
+            (app.generationEngine as? RealGenerationEngine)?.clearSensitiveMemoryOnLogout()
             app.audioPlayer.stopAndClear()
             val res = app.apiClient.logout()
             ownerDataJob?.cancel()
@@ -1265,11 +1277,55 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
             runCatching {
                 app.generationEngine.enqueue(request)
             }.onSuccess {
-                showToast("已开始生成（调试测试引擎）")
+                showToast("已开始后台生成")
                 onSavedAndQueued(bookId)
             }.onFailure { err ->
                 val msg = err.message ?: "生成服务暂未开放，作品已保存至本地书库"
                 onSavedEngineDisabled(bookId, msg)
+            }
+        }
+    }
+
+    fun startGenerationForBook(bookId: String, onStarted: (String) -> Unit) {
+        val ownerId = _uiState.value.activeOwnerId
+        val item = _uiState.value.books.firstOrNull { it.book.bookId == bookId } ?: return
+        val pendingIds = item.chapters
+            .filter { it.state != "DONE" && it.state != "EXCLUDED" }
+            .map { ChapterId(it.chapterId) }
+        if (pendingIds.isEmpty()) {
+            showToast("全部章节已完成")
+            return
+        }
+        viewModelScope.launch {
+            val llm = _uiState.value.modelProfiles.firstOrNull { it.kind == "LLM" && it.selected }
+            val tts = _uiState.value.modelProfiles.firstOrNull { it.kind == "TTS" && it.selected }
+            val mode = runCatching { NarrationMode.valueOf(item.book.narrationMode) }
+                .getOrDefault(NarrationMode.MULTI_ROLE)
+            val request = GenerationRequest(
+                bookId = bookId,
+                ownerId = ownerId,
+                chapterIds = pendingIds,
+                narrationMode = mode,
+                llmProfileRef = ModelProfileRef(
+                    profileId = llm?.profileId ?: "builtin-llm",
+                    isBuiltin = llm?.isBuiltin ?: true,
+                    displayName = llm?.name ?: "DeepSeek",
+                ),
+                ttsProfileRef = ModelProfileRef(
+                    profileId = tts?.profileId ?: "builtin-tts",
+                    isBuiltin = tts?.isBuiltin ?: true,
+                    displayName = tts?.name ?: "Fish Audio",
+                ),
+                voicePolicyRef = _uiState.value.appConfig?.defaultVoicePolicy ?: "auto_match",
+                configRevision = _uiState.value.appConfig?.configVersion ?: 0,
+            )
+            runCatching {
+                app.generationEngine.enqueue(request)
+            }.onSuccess {
+                showToast("已开始生成 ${pendingIds.size} 个章节")
+                onStarted(bookId)
+            }.onFailure { err ->
+                showToast(err.message ?: "暂时无法开始生成")
             }
         }
     }
@@ -1401,20 +1457,43 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
         return ok
     }
 
-    fun exportBookAudioToUri(context: Context, bookId: String, destUri: Uri, onDone: (Boolean, String) -> Unit) {
+    fun exportBookAudioToUri(
+        context: Context,
+        bookId: String,
+        format: BookExportFormat,
+        destUri: Uri,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        val ownerId = _uiState.value.activeOwnerId
         val item = _uiState.value.books.firstOrNull { it.book.bookId == bookId }
         if (item == null) {
             onDone(false, "作品不存在")
             return
         }
-        val paths = item.chapters.filter { it.state == "DONE" }.mapNotNull { it.audioPath }
+        val chapters = item.chapters
+            .filter { it.state == "DONE" && !it.audioPath.isNullOrBlank() }
+            .sortedBy { it.orderIndex }
+            .map { ExportChapterInput(title = it.title, audioFile = File(it.audioPath!!)) }
+        if (chapters.isEmpty()) {
+            onDone(false, "没有可导出的已完成章节音频")
+            return
+        }
+        showToast("正在导出 ${format.extension.uppercase()}，请稍候…")
         viewModelScope.launch {
             runCatching {
                 context.contentResolver.openOutputStream(destUri)?.use { out ->
-                    app.storage.exportAudioFiles(paths, out)
+                    AndroidBookExporter.exportToStream(
+                        bookTitle = item.book.title,
+                        author = item.book.author,
+                        chapters = chapters,
+                        format = format,
+                        workDir = app.storage.audioWorkDir(ownerId, bookId),
+                        destination = out,
+                    )
                 } ?: throw IllegalStateException("无法写入目标导出文件")
             }.onSuccess { count ->
-                onDone(true, "已导出 $count 章本地音频")
+                val fmtLabel = if (format == BookExportFormat.M4B) "M4B 有声书" else "MP3 音频"
+                onDone(true, "已导出 $count 章 $fmtLabel")
             }.onFailure { err ->
                 onDone(false, err.message ?: "导出失败")
             }
@@ -1429,16 +1508,32 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
     fun assignNarratorVoice(bookId: String, voice: VoiceDto) {
         val ownerId = _uiState.value.activeOwnerId
         viewModelScope.launch(Dispatchers.IO) {
-            app.database.bookDao().updateNarratorVoice(bookId, ownerId, voice.voiceId, voice.name, System.currentTimeMillis())
-            showToast("旁白音色已更换为 ${voice.name}")
+            val resolvedVoiceId = voice.providerVoiceId.ifBlank { voice.voiceId }
+            app.database.bookDao().updateNarratorVoice(bookId, ownerId, resolvedVoiceId, voice.name, System.currentTimeMillis())
+            app.database.chapterArtifactDao().invalidateUnfinishedPlans(bookId, System.currentTimeMillis())
+            showToast("旁白音色已更换为 ${voice.name}（仅对未完成章节生效）")
         }
     }
 
-    fun assignRoleVoice(bindingId: String, roleName: String, voice: VoiceDto) {
+    fun assignRoleVoice(bookId: String, bindingId: String, roleName: String, voice: VoiceDto) {
         viewModelScope.launch(Dispatchers.IO) {
-            val meta = voice.tags.joinToString(" · ").ifBlank { voice.locale }
-            app.database.roleBindingDao().updateRoleVoice(bindingId, voice.voiceId, voice.name, meta)
-            showToast("已为「$roleName」更换为 ${voice.name}")
+            val resolvedVoiceId = voice.providerVoiceId.ifBlank { voice.voiceId }
+            val categoryOrId = voice.tags.firstOrNull { it.contains("_") } ?: resolvedVoiceId
+            val meta = "手动指定 · " + voice.tags.joinToString(" · ").ifBlank { voice.locale }
+            val realEngine = app.generationEngine as? RealGenerationEngine
+            if (realEngine != null) {
+                realEngine.overrideRoleVoice(
+                    bookId = bookId,
+                    bindingId = bindingId,
+                    voiceCategoryOrId = categoryOrId,
+                    providerVoiceId = resolvedVoiceId,
+                    voiceName = voice.name,
+                    voiceMeta = meta,
+                )
+            } else {
+                app.database.roleBindingDao().updateRoleVoice(bindingId, resolvedVoiceId, voice.name, meta)
+            }
+            showToast("已为「$roleName」更换为 ${voice.name}（仅对未完成章节生效）")
         }
     }
 

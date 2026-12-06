@@ -47,6 +47,23 @@ class LocalStorageManager(private val rootDir: File) {
     fun audioDir(ownerId: String): File = File(accountRoot(ownerId), "audio").apply { mkdirs() }
     fun coversDir(ownerId: String): File = File(accountRoot(ownerId), "covers").apply { mkdirs() }
     fun tempDir(ownerId: String): File = File(accountRoot(ownerId), "tmp").apply { mkdirs() }
+    fun engineDir(ownerId: String): File = File(accountRoot(ownerId), "engine").apply { mkdirs() }
+    fun ttsCacheDir(ownerId: String): File = File(engineDir(ownerId), "tts_cache").apply { mkdirs() }
+
+    fun bookEngineDir(ownerId: String, bookId: String): File =
+        File(engineDir(ownerId), sanitizeId(bookId)).apply { mkdirs() }
+
+    fun chapterIrFile(ownerId: String, bookId: String, chapterId: String): File =
+        File(bookEngineDir(ownerId, bookId), "${sanitizeId(chapterId)}.ir.json")
+
+    fun chapterPlanFile(ownerId: String, bookId: String, chapterId: String): File =
+        File(bookEngineDir(ownerId, bookId), "${sanitizeId(chapterId)}.plan.json")
+
+    fun chapterMp3File(ownerId: String, bookId: String, chapterId: String): File =
+        File(File(audioDir(ownerId), sanitizeId(bookId)).apply { mkdirs() }, "${sanitizeId(chapterId)}.mp3")
+
+    fun audioWorkDir(ownerId: String, bookId: String): File =
+        File(tempDir(ownerId), "work_${sanitizeId(bookId)}").apply { mkdirs() }
 
     /**
      * Ensures a resolved file stays inside the controlled Sondy storage root.
@@ -127,6 +144,14 @@ class LocalStorageManager(private val rootDir: File) {
         if (bookAudioFolder.exists()) {
             bookAudioFolder.deleteRecursively()
         }
+        val bookEngineFolder = File(engineDir(ownerId), sanitizeId(bookId))
+        if (bookEngineFolder.exists()) {
+            bookEngineFolder.deleteRecursively()
+        }
+        val bookWorkFolder = File(tempDir(ownerId), "work_${sanitizeId(bookId)}")
+        if (bookWorkFolder.exists()) {
+            bookWorkFolder.deleteRecursively()
+        }
     }
 
     fun deleteAllForOwner(ownerId: String) {
@@ -136,9 +161,12 @@ class LocalStorageManager(private val rootDir: File) {
 
     fun clearCacheForOwner(ownerId: String): Long {
         val tmp = tempDir(ownerId)
-        val freed = directorySize(tmp)
+        val ttsCache = ttsCacheDir(ownerId)
+        val freed = directorySize(tmp) + directorySize(ttsCache)
         tmp.deleteRecursively()
         tmp.mkdirs()
+        ttsCache.deleteRecursively()
+        ttsCache.mkdirs()
         return freed
     }
 
