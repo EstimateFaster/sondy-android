@@ -1390,7 +1390,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                     app.generationEngine.enqueue(request)
                 }
             }.onSuccess {
-                showToast("已加入队列：${chapterIds.size} 章 · ${mode.displayLabel}")
+                showToast("已开始制作 ${chapterIds.size} 章")
                 onStarted()
             }.onFailure { err ->
                 showToast(err.message ?: "暂时无法开始处理")
@@ -1444,7 +1444,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
             }.onSuccess { updated ->
                 if (updated != null) {
                     _uiState.update { it.copy(chapterWorkbench = updated) }
-                    showToast("已保存分配，重生成本章时仅合成改动句，其余沿用缓存")
+                    showToast("已保存修改")
                 }
             }.onFailure { err ->
                 showToast(err.message ?: "保存台词分配失败")

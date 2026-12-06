@@ -217,7 +217,7 @@ object TxtImportEngine {
                         line = line.removePrefix("\uFEFF")
                         isFirstLine = false
                     }
-                    val trimmed = line.trim()
+                    val trimmed = line.replace(Regex("[\u200B-\u200F\u2060\uFEFF\u00AD\u3000]"), " ").trim()
                     val isHeading = trimmed.isNotEmpty() &&
                         trimmed.length <= MAX_HEADING_LENGTH &&
                         CHAPTER_HEADING_REGEX.matches(trimmed)

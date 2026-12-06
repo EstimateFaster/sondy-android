@@ -537,13 +537,13 @@ private fun SignedInScaffold(
                         viewModel.openChapterWorkbench(bId, chId)
                         navController.navigate(SondyRoutes.chapter(bId, chId))
                     },
-                    onStartGeneration = { targetBookId ->
-                        viewModel.startGenerationForBook(targetBookId) { bId ->
-                            navController.navigate(SondyRoutes.generating(bId))
-                        }
-                    },
-                    onStartCustomGeneration = { targetBookId, chIds, mode, force ->
-                        viewModel.startCustomGeneration(targetBookId, chIds, mode, force)
+                    onStartChapters = { targetBookId, chIds ->
+                        viewModel.startCustomGeneration(
+                            bookId = targetBookId,
+                            chapterIds = chIds,
+                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.FULL,
+                            forceReparse = false,
+                        )
                     },
                     onPauseTask = { viewModel.pauseTask(it) },
                     onResumeTask = { viewModel.resumeTask(it) },
@@ -602,23 +602,7 @@ private fun SignedInScaffold(
                         viewModel.closeChapterWorkbench()
                         navController.popBackStack()
                     },
-                    onParseChapter = { force ->
-                        viewModel.startCustomGeneration(
-                            bookId = bookId,
-                            chapterIds = listOf(chapterId),
-                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.PARSE_ONLY,
-                            forceReparse = force,
-                        )
-                    },
-                    onRenderChapter = {
-                        viewModel.startCustomGeneration(
-                            bookId = bookId,
-                            chapterIds = listOf(chapterId),
-                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.RENDER_ONLY,
-                            forceReparse = false,
-                        )
-                    },
-                    onFullGenerateChapter = {
+                    onGenerateChapter = {
                         viewModel.startCustomGeneration(
                             bookId = bookId,
                             chapterIds = listOf(chapterId),

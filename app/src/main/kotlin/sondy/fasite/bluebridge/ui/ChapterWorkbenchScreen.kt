@@ -27,14 +27,12 @@ import sondy.fasite.bluebridge.coreengine.VoicePool
 import sondy.fasite.bluebridge.designsystem.*
 import sondy.fasite.bluebridge.engine.ChapterLiveProgress
 import sondy.fasite.bluebridge.engine.ChapterWorkbenchData
-import sondy.fasite.bluebridge.engine.GenerationRunMode
 import sondy.fasite.bluebridge.engine.WorkbenchSegmentItem
 
 private enum class SegmentFilter(val label: String) {
     ALL("全部"),
     DIALOGUE("对白"),
     NARRATION("旁白"),
-    SYNTHESIZED("已合成"),
 }
 
 private fun emotionLabelCn(wire: String): String = when (wire.lowercase()) {
@@ -63,9 +61,7 @@ fun ChapterWorkbenchScreen(
     isTaskBusyForBook: Boolean,
     hasMiniPlayer: Boolean,
     onBack: () -> Unit,
-    onParseChapter: (force: Boolean) -> Unit,
-    onRenderChapter: () -> Unit,
-    onFullGenerateChapter: () -> Unit,
+    onGenerateChapter: () -> Unit,
     onPlayWholeChapter: () -> Unit,
     onPlayAllCachedSegments: () -> Unit,
     onAuditionSegment: (segmentId: String, forceRegen: Boolean) -> Unit,
@@ -77,7 +73,6 @@ fun ChapterWorkbenchScreen(
     val type = SondyTheme.typography
     var activeFilter by remember { mutableStateOf(SegmentFilter.ALL) }
     var editingSegment by remember { mutableStateOf<WorkbenchSegmentItem?>(null) }
-    var showReparseConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -85,12 +80,12 @@ fun ChapterWorkbenchScreen(
             .background(colors.paper),
     ) {
         SondyTopBar(
-            title = workbench?.let { "第 ${it.chapterIndex} 章剧本" } ?: "章节工作台",
+            title = workbench?.let { "第 ${it.chapterIndex} 章" } ?: "章节",
             onBack = onBack,
             trailing = {
-                if (workbench != null) {
+                if (workbench != null && workbench.characters.isNotEmpty()) {
                     TextButton(onClick = onOpenRoles) {
-                        Text("角色音色", color = colors.accent, fontWeight = FontWeight.Medium)
+                        Text("角色", color = colors.ink2, fontWeight = FontWeight.Medium)
                     }
                 }
             },
@@ -98,17 +93,18 @@ fun ChapterWorkbenchScreen(
 
         if (loading && workbench == null) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
-                    Text("正在加载章节工作台…", style = type.sub, color = colors.ink3)
-                }
+                CircularProgressIndicator(
+                    color = colors.accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(26.dp),
+                )
             }
             return
         }
 
         if (workbench == null) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                SondyEmptyState(title = "章节未找到", body = "请返回书籍详情重新选择章节。") {
+                SondyEmptyState(title = "章节未找到", body = "请返回作品页重新选择章节。") {
                     SondyButton(text = "返回", style = ButtonStyle.GHOST, onClick = onBack)
                 }
             }
@@ -116,12 +112,17 @@ fun ChapterWorkbenchScreen(
         }
 
         val isParsed = workbench.parseStatus == "DONE" && workbench.segments.isNotEmpty()
+        val paragraphs = remember(workbench.rawText) {
+            workbench.rawText
+                .split('\n')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        }
         val filteredSegments = remember(workbench.segments, activeFilter) {
             when (activeFilter) {
                 SegmentFilter.ALL -> workbench.segments
                 SegmentFilter.DIALOGUE -> workbench.segments.filter { it.kind == "dialogue" }
                 SegmentFilter.NARRATION -> workbench.segments.filter { it.kind == "narration" }
-                SegmentFilter.SYNTHESIZED -> workbench.segments.filter { it.hasAudio }
             }
         }
 
@@ -130,256 +131,218 @@ fun ChapterWorkbenchScreen(
             contentPadding = PaddingValues(
                 start = SondyDimens.PagePad,
                 end = SondyDimens.PagePad,
-                top = 8.dp,
-                bottom = if (hasMiniPlayer) 104.dp else 36.dp,
+                top = 10.dp,
+                bottom = if (hasMiniPlayer) 108.dp else 44.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 1. Header & Dual Status Card
+            // 1. Borderless Editorial Chapter Header
             item {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.line),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = workbench.chapterTitle,
-                            fontFamily = type.serifFamily,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.ink,
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = workbench.chapterTitle,
+                        fontFamily = type.serifFamily,
+                        fontSize = 23.sp,
+                        lineHeight = 31.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.ink,
+                    )
+
+                    val metaLine = if (!isParsed) {
+                        "${formatCharCount(workbench.rawText.length)} · 原文"
+                    } else {
+                        val audioState = when {
+                            liveProgress != null -> liveProgress.stageLabel
+                            workbench.chapterAudioPath != null && !workbench.hasStaleAudio -> "音频已就绪"
+                            workbench.hasStaleAudio -> "台词已调整"
+                            workbench.synthesizedSegments > 0 -> "已录制 ${workbench.synthesizedSegments}/${workbench.totalSegments} 句"
+                            else -> "待制作音频"
+                        }
+                        "${workbench.totalSegments} 句 · $audioState"
+                    }
+                    Text(
+                        text = metaLine,
+                        style = type.sub,
+                        color = if (liveProgress != null) colors.accent else colors.ink3,
+                    )
+
+                    if (liveProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { (liveProgress.percent / 100f).coerceIn(0.06f, 1f) },
+                            color = colors.accent,
+                            trackColor = colors.paper2,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape),
                         )
+                    } else {
+                        // Single unified commercial action row
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            val (pText, pTone) = when {
-                                liveProgress?.isCompiling == true -> "剧本解析中" to BadgeTone.ACCENT
-                                isParsed -> "剧本已分配 · ${workbench.totalSegments} 句" to BadgeTone.OK
-                                workbench.parseStatus == "FAILED" -> "剧本解析失败" to BadgeTone.DANGER
-                                else -> "剧本未分配" to BadgeTone.OUTLINE
-                            }
-                            SondyBadge(text = pText, tone = pTone)
-
-                            val (aText, aTone) = when {
-                                liveProgress?.isSynthesizing == true || liveProgress?.isMerging == true ->
-                                    (liveProgress.stageLabel) to BadgeTone.ACCENT
-                                workbench.chapterAudioPath != null && !workbench.hasStaleAudio ->
-                                    "成品已就绪" to BadgeTone.OK
-                                workbench.hasStaleAudio ->
-                                    "剧本已改动 · 待重拼" to BadgeTone.OCHRE
-                                workbench.synthesizedSegments > 0 ->
-                                    "已合成 ${workbench.synthesizedSegments}/${workbench.totalSegments} 句" to BadgeTone.ACCENT
-                                workbench.audioStatus == "FAILED" || workbench.chapterState == "FAILED" ->
-                                    "音频失败" to BadgeTone.DANGER
-                                else -> "未合成音频" to BadgeTone.OUTLINE
-                            }
-                            SondyBadge(text = aText, tone = aTone)
-                        }
-
-                        if (liveProgress != null) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = liveProgress.stageLabel,
-                                    style = type.caption,
-                                    color = colors.accent,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                LinearProgressIndicator(
-                                    progress = { (liveProgress.percent / 100f).coerceIn(0.05f, 1f) },
-                                    color = colors.accent,
-                                    trackColor = colors.accentSoft,
-                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                                )
-                            }
-                        }
-
-                        // Action Buttons Row
-                        if (!isParsed) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                SondyButton(
-                                    text = "仅解析本章剧本",
-                                    icon = SondyIconName.ListIcon,
-                                    style = ButtonStyle.PRIMARY,
-                                    enabled = !isTaskBusyForBook,
-                                    onClick = { onParseChapter(false) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                SondyButton(
-                                    text = "解析并生成",
-                                    icon = SondyIconName.Layers,
-                                    style = ButtonStyle.ACCENT,
-                                    enabled = !isTaskBusyForBook,
-                                    onClick = onFullGenerateChapter,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (workbench.chapterAudioPath != null && !workbench.hasStaleAudio) {
+                            when {
+                                workbench.chapterAudioPath != null && !workbench.hasStaleAudio -> {
+                                    SondyButton(
+                                        text = "播放本章",
+                                        icon = SondyIconName.Play,
+                                        style = ButtonStyle.PRIMARY,
+                                        onClick = onPlayWholeChapter,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                workbench.hasStaleAudio -> {
+                                    SondyButton(
+                                        text = "更新本章音频",
+                                        style = ButtonStyle.PRIMARY,
+                                        enabled = !isTaskBusyForBook,
+                                        onClick = onGenerateChapter,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (workbench.chapterAudioPath != null) {
                                         SondyButton(
-                                            text = "播放本章成品",
-                                            icon = SondyIconName.Headphones,
-                                            style = ButtonStyle.PRIMARY,
+                                            text = "播放旧版",
+                                            style = ButtonStyle.SOFT,
                                             onClick = onPlayWholeChapter,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    } else {
-                                        SondyButton(
-                                            text = if (workbench.hasStaleAudio) "重新合成音频" else "生成本章音频",
-                                            icon = SondyIconName.Volume,
-                                            style = ButtonStyle.ACCENT,
-                                            enabled = !isTaskBusyForBook,
-                                            onClick = onRenderChapter,
-                                            modifier = Modifier.weight(1f),
                                         )
                                     }
-                                    if (workbench.synthesizedSegments > 0) {
+                                }
+                                else -> {
+                                    SondyButton(
+                                        text = "制作本章",
+                                        icon = SondyIconName.Headphones,
+                                        style = ButtonStyle.PRIMARY,
+                                        enabled = !isTaskBusyForBook,
+                                        onClick = onGenerateChapter,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (isParsed && workbench.synthesizedSegments > 0) {
                                         SondyButton(
-                                            text = "连播已合成",
+                                            text = "连播片段",
                                             icon = SondyIconName.Play,
                                             style = ButtonStyle.SOFT,
                                             onClick = onPlayAllCachedSegments,
                                         )
                                     }
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (workbench.chapterAudioPath != null && workbench.hasStaleAudio) {
-                                        SondyButton(
-                                            text = "播放旧成品",
-                                            icon = SondyIconName.Headphones,
-                                            style = ButtonStyle.GHOST,
-                                            onClick = onPlayWholeChapter,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    SondyButton(
-                                        text = "重新解析剧本",
-                                        icon = SondyIconName.Refresh,
-                                        style = ButtonStyle.GHOST,
-                                        enabled = !isTaskBusyForBook,
-                                        onClick = { showReparseConfirm = true },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
                             }
                         }
                     }
+
+                    Spacer(Modifier.height(2.dp))
+                    HorizontalDivider(color = colors.line)
                 }
             }
 
-            // 2. Real Diagnostic Error Banner (never silent)
+            // 2. Understated Error Notice (only when interrupted)
             if (!workbench.chapterError.isNullOrBlank()) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.dangerSoft,
-                        border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "最近一次处理中断原因",
-                                style = type.caption,
-                                color = colors.danger,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = workbench.chapterError,
-                                style = type.sub,
-                                color = colors.ink,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 3A. Unparsed State: Original Chapter Text Preview (原文预览)
-            if (!isParsed) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = colors.surface,
                         border = BorderStroke(1.dp, colors.line),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.danger),
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                Text("原文预览", style = type.head, color = colors.ink)
                                 Text(
-                                    text = "${workbench.rawText.length} 字 · 尚未分配台词",
+                                    text = "制作中断",
+                                    style = type.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.danger,
+                                )
+                                Text(
+                                    text = workbench.chapterError,
                                     style = type.caption,
-                                    color = colors.ink3,
+                                    color = colors.ink2,
                                 )
                             }
-                            HorizontalDivider(color = colors.line)
-                            Text(
-                                text = workbench.rawText.ifBlank { "（本章暂无文本内容）" },
-                                fontSize = 15.sp,
-                                lineHeight = 27.sp,
-                                color = colors.ink2,
-                            )
                         }
                     }
                 }
+            }
+
+            // 3A. Unparsed State: Serene Print-Book Original Text Preview (Sanitized)
+            if (!isParsed) {
+                if (paragraphs.isEmpty()) {
+                    item {
+                        Text(
+                            text = "本章暂无正文内容",
+                            style = type.sub,
+                            color = colors.ink3,
+                            modifier = Modifier.padding(vertical = 24.dp),
+                        )
+                    }
+                } else {
+                    items(paragraphs.size) { index ->
+                        Text(
+                            text = paragraphs[index],
+                            fontSize = 16.sp,
+                            lineHeight = 29.sp,
+                            letterSpacing = 0.2.sp,
+                            color = colors.ink2,
+                        )
+                    }
+                }
             } else {
-                // 3B. Parsed State: Filter Chips + Transparent Script Segments with Per-Sentence Audition!
+                // 3B. Parsed State: Restrained Editorial Script Reader
                 item {
-                    val dialogueCount = workbench.segments.count { it.kind == "dialogue" }
-                    val narrCount = workbench.segments.size - dialogueCount
                     Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SegmentFilter.entries.forEach { f ->
-                            val count = when (f) {
-                                SegmentFilter.ALL -> workbench.segments.size
-                                SegmentFilter.DIALOGUE -> dialogueCount
-                                SegmentFilter.NARRATION -> narrCount
-                                SegmentFilter.SYNTHESIZED -> workbench.synthesizedSegments
-                            }
-                            val selected = activeFilter == f
-                            Surface(
-                                onClick = { activeFilter = f },
-                                shape = CircleShape,
-                                color = if (selected) colors.accent else colors.surface,
-                                border = BorderStroke(1.dp, if (selected) colors.accent else colors.line),
-                            ) {
-                                Text(
-                                    text = "${f.label} $count",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) Color.White else colors.ink2,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SegmentFilter.entries.forEach { f ->
+                                val selected = activeFilter == f
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .clickable { activeFilter = f }
+                                        .padding(vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = f.label,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) colors.ink else colors.ink3,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(16.dp)
+                                            .height(2.dp)
+                                            .clip(CircleShape)
+                                            .background(if (selected) colors.ink else Color.Transparent),
+                                    )
+                                }
                             }
                         }
+                        Text(
+                            text = "轻触句子试听",
+                            style = type.caption,
+                            color = colors.ink4,
+                        )
                     }
                 }
 
@@ -387,13 +350,12 @@ fun ChapterWorkbenchScreen(
                     val segPlayKey = "seg::${workbench.chapterId}::${seg.segmentId}"
                     val isPlayingThis = auditionVoiceId == segPlayKey
                     val isAuditionLoading = auditioningSegmentId == seg.segmentId
-                    ScriptSegmentCard(
+                    EditorialScriptRow(
                         seg = seg,
                         isPlaying = isPlayingThis,
                         isLoadingAudio = isAuditionLoading,
                         busy = isTaskBusyForBook,
                         onPlayOrAudition = { onAuditionSegment(seg.segmentId, false) },
-                        onRegenSegment = { onAuditionSegment(seg.segmentId, true) },
                         onEdit = { editingSegment = seg },
                     )
                 }
@@ -401,12 +363,13 @@ fun ChapterWorkbenchScreen(
         }
     }
 
-    // Inline Segment Assignment Editor Sheet (Speaker / Emotion / Text / New Character)
+    // Sleek Segment Edit Bottom Sheet (Speaker / Emotion / Text / Re-record)
     val targetEdit = editingSegment
     if (targetEdit != null && workbench != null) {
         SegmentEditBottomSheet(
             segment = targetEdit,
             workbench = workbench,
+            busy = isTaskBusyForBook,
             onDismiss = { editingSegment = null },
             onSave = { spk, emo, txt ->
                 onSaveSegmentEdit(targetEdit.segmentId, spk, emo, txt)
@@ -416,220 +379,139 @@ fun ChapterWorkbenchScreen(
                 onAddCharacterAndAssign(targetEdit.segmentId, name, cat, emo)
                 editingSegment = null
             },
-        )
-    }
-
-    if (showReparseConfirm) {
-        AlertDialog(
-            onDismissRequest = { showReparseConfirm = false },
-            containerColor = colors.surface2,
-            title = { Text("重新解析本章剧本？", fontFamily = type.serifFamily, fontSize = 20.sp, color = colors.ink) },
-            text = {
-                Text(
-                    "将重新调用文本分析模型识别本章角色与台词，当前本章的手工分配会被覆盖。已缓存的同文本语音片段会自动复用。",
-                    style = type.sub,
-                    color = colors.ink2,
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { showReparseConfirm = false }) { Text("取消", color = colors.ink3) }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showReparseConfirm = false
-                    onParseChapter(true)
-                }) {
-                    Text("确认重解析", color = colors.danger, fontWeight = FontWeight.SemiBold)
-                }
+            onRegenSegment = {
+                editingSegment = null
+                onAuditionSegment(targetEdit.segmentId, true)
             },
         )
     }
 }
 
 @Composable
-private fun ScriptSegmentCard(
+private fun EditorialScriptRow(
     seg: WorkbenchSegmentItem,
     isPlaying: Boolean,
     isLoadingAudio: Boolean,
     busy: Boolean,
     onPlayOrAudition: () -> Unit,
-    onRegenSegment: () -> Unit,
     onEdit: () -> Unit,
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     val isDialogue = seg.kind == "dialogue"
-    val stripeColor = when {
-        isPlaying -> colors.accent
-        isDialogue -> colors.accent.copy(alpha = 0.72f)
-        else -> colors.line2
+    val showEmotionTag = !seg.emotion.equals("neutral", ignoreCase = true)
+    val barColor = when {
+        isPlaying || isLoadingAudio -> colors.accent
+        isDialogue -> colors.accent.copy(alpha = 0.42f)
+        else -> Color.Transparent
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (isPlaying) colors.accentSoft else colors.surface,
-        border = BorderStroke(1.dp, if (isPlaying) colors.accent.copy(alpha = 0.55f) else colors.line),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-            Box(
+    Column {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isPlaying || isLoadingAudio) colors.accentSoft.copy(alpha = 0.7f) else Color.Transparent)
+                .clickable(enabled = !isLoadingAudio, onClick = onPlayOrAudition),
+        ) {
+            Row(
                 modifier = Modifier
-                    .width(4.dp)
-                    .fillMaxHeight()
-                    .background(stripeColor),
-            )
-            Column(
-                modifier = Modifier.weight(1f).padding(horizontal = 13.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(vertical = 12.dp),
             ) {
-                // Header: Speaker + Voice + Emotion + Sequence
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(barColor),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 12.dp, end = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(if (isDialogue) colors.accentSoft else colors.surface2),
-                        contentAlignment = Alignment.Center,
+                    // Quiet metadata row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = seg.speakerName.take(1),
-                            fontSize = 11.5.sp,
+                            text = seg.speakerName,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isDialogue) colors.accent else colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                    Text(
-                        text = seg.speakerName,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = if (seg.emotion == "neutral") colors.surface2 else colors.accentSoft,
-                    ) {
-                        Text(
-                            text = emotionLabelCn(seg.emotion),
-                            fontSize = 11.sp,
-                            color = if (seg.emotion == "neutral") colors.ink3 else colors.accent,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                    }
-                    Text(
-                        text = seg.voiceLabel,
-                        style = type.caption,
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "#${seg.seqIndex + 1}",
-                        style = type.mono.copy(fontSize = 11.sp),
-                        color = colors.ink4,
-                    )
-                }
-
-                // Sentence text
-                Text(
-                    text = seg.text,
-                    fontSize = 14.5.sp,
-                    lineHeight = 23.sp,
-                    color = colors.ink,
-                )
-
-                // Footer actions: Audition/Play, Edit Assignment, Regen single sentence
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Surface(
-                        onClick = { if (!isLoadingAudio) onPlayOrAudition() },
-                        shape = CircleShape,
-                        color = when {
-                            isPlaying -> colors.accent
-                            seg.hasAudio -> colors.accentSoft
-                            else -> colors.surface2
-                        },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (isLoadingAudio) {
+                        if (seg.voiceLabel.isNotBlank()) {
+                            Text(
+                                text = "· ${seg.voiceLabel}",
+                                style = type.caption,
+                                color = colors.ink4,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        if (showEmotionTag) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.accentSoft,
+                            ) {
+                                Text(
+                                    text = emotionLabelCn(seg.emotion),
+                                    fontSize = 10.5.sp,
+                                    color = colors.accent,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        when {
+                            isLoadingAudio -> {
                                 CircularProgressIndicator(
                                     color = colors.accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text("合成中…", fontSize = 12.sp, color = colors.accent)
-                            } else {
-                                SondyIcon(
-                                    name = if (isPlaying) SondyIconName.Pause else SondyIconName.Play,
-                                    size = 12.dp,
-                                    tint = if (isPlaying) Color.White else if (seg.hasAudio) colors.accent else colors.ink2,
-                                )
-                                Text(
-                                    text = when {
-                                        isPlaying -> "暂停"
-                                        seg.hasAudio -> "试听"
-                                        else -> "合成试听"
-                                    },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isPlaying) Color.White else if (seg.hasAudio) colors.accent else colors.ink2,
+                                    strokeWidth = 1.8.dp,
+                                    modifier = Modifier.size(13.dp),
                                 )
                             }
-                        }
-                    }
-
-                    Surface(
-                        onClick = { if (!busy) onEdit() },
-                        shape = CircleShape,
-                        color = colors.surface2,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            SondyIcon(SondyIconName.Edit, size = 12.dp, tint = colors.ink2)
-                            Text("分配", fontSize = 12.sp, color = colors.ink2)
-                        }
-                    }
-
-                    if (seg.hasAudio) {
-                        Surface(
-                            onClick = { if (!busy && !isLoadingAudio) onRegenSegment() },
-                            shape = CircleShape,
-                            color = colors.surface2,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                SondyIcon(SondyIconName.Refresh, size = 12.dp, tint = colors.ink3)
-                                Text("重合成", fontSize = 11.5.sp, color = colors.ink3)
+                            isPlaying -> {
+                                SondyIcon(SondyIconName.Pause, size = 13.dp, tint = colors.accent)
+                            }
+                            seg.hasAudio -> {
+                                SondyIcon(SondyIconName.Volume, size = 13.dp, tint = colors.ink4)
                             }
                         }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !busy, onClick = onEdit),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SondyIcon(
+                                SondyIconName.More,
+                                size = 15.dp,
+                                tint = if (busy) colors.ink4.copy(alpha = 0.4f) else colors.ink4,
+                            )
+                        }
                     }
 
-                    Spacer(Modifier.weight(1f))
-                    if (seg.hasAudio) {
-                        Text("已缓存", fontSize = 11.sp, color = colors.ok)
-                    }
+                    // Editorial sentence body
+                    Text(
+                        text = seg.text,
+                        fontSize = 15.5.sp,
+                        lineHeight = 26.sp,
+                        color = colors.ink,
+                    )
                 }
             }
         }
+        HorizontalDivider(color = colors.line)
     }
 }
 
@@ -638,9 +520,11 @@ private fun ScriptSegmentCard(
 private fun SegmentEditBottomSheet(
     segment: WorkbenchSegmentItem,
     workbench: ChapterWorkbenchData,
+    busy: Boolean,
     onDismiss: () -> Unit,
     onSave: (speakerId: String, emotion: String, newText: String?) -> Unit,
     onCreateCharacter: (name: String, voiceCategory: String, emotion: String) -> Unit,
+    onRegenSegment: () -> Unit,
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
@@ -661,26 +545,37 @@ private fun SegmentEditBottomSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = 22.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                text = "台词分配 · 第 #${segment.seqIndex + 1} 句",
-                fontFamily = type.serifFamily,
-                fontSize = 20.sp,
-                color = colors.ink,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Baseline,
+            ) {
+                Text(
+                    text = "调整台词",
+                    fontFamily = type.serifFamily,
+                    fontSize = 21.sp,
+                    color = colors.ink,
+                )
+                Text(
+                    text = "#${segment.seqIndex + 1}",
+                    style = type.mono,
+                    color = colors.ink4,
+                )
+            }
 
-            // Speaker selection chips
+            // Speaker chips
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("说话人", style = type.caption, color = colors.ink3, fontWeight = FontWeight.SemiBold)
+                    Text("说话人", style = type.caption, color = colors.ink3, fontWeight = FontWeight.Medium)
                     Text(
-                        text = if (addingNewChar) "返回已有角色" else "+ 新建角色",
+                        text = if (addingNewChar) "选择已有角色" else "+ 新建角色",
                         style = type.caption,
                         color = colors.accent,
                         fontWeight = FontWeight.Medium,
@@ -697,14 +592,14 @@ private fun SegmentEditBottomSheet(
                         Surface(
                             onClick = { selectedSpeakerId = "narr" },
                             shape = CircleShape,
-                            color = if (narrSelected) colors.accent else colors.surface,
-                            border = BorderStroke(1.dp, if (narrSelected) colors.accent else colors.line),
+                            color = if (narrSelected) colors.ink else colors.surface,
+                            border = BorderStroke(1.dp, if (narrSelected) colors.ink else colors.line),
                         ) {
                             Text(
                                 text = "旁白",
                                 fontSize = 13.sp,
-                                color = if (narrSelected) Color.White else colors.ink,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                color = if (narrSelected) colors.paper else colors.ink,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                             )
                         }
                         workbench.characters.forEach { ch ->
@@ -712,14 +607,14 @@ private fun SegmentEditBottomSheet(
                             Surface(
                                 onClick = { selectedSpeakerId = ch.stableId },
                                 shape = CircleShape,
-                                color = if (isSel) colors.accent else colors.surface,
-                                border = BorderStroke(1.dp, if (isSel) colors.accent else colors.line),
+                                color = if (isSel) colors.ink else colors.surface,
+                                border = BorderStroke(1.dp, if (isSel) colors.ink else colors.line),
                             ) {
                                 Text(
                                     text = ch.canonicalName,
                                     fontSize = 13.sp,
-                                    color = if (isSel) Color.White else colors.ink,
-                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                    color = if (isSel) colors.paper else colors.ink,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                                 )
                             }
                         }
@@ -728,12 +623,12 @@ private fun SegmentEditBottomSheet(
                     OutlinedTextField(
                         value = newCharName,
                         onValueChange = { newCharName = it.take(20) },
-                        label = { Text("新角色名称") },
+                        label = { Text("角色名称") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text("选择角色默认音色类型", style = type.caption, color = colors.ink3)
+                    Text("默认音色类型", style = type.caption, color = colors.ink3)
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -743,14 +638,14 @@ private fun SegmentEditBottomSheet(
                             Surface(
                                 onClick = { newCharCategory = spec.category },
                                 shape = CircleShape,
-                                color = if (isSel) colors.accent else colors.surface,
-                                border = BorderStroke(1.dp, if (isSel) colors.accent else colors.line),
+                                color = if (isSel) colors.ink else colors.surface,
+                                border = BorderStroke(1.dp, if (isSel) colors.ink else colors.line),
                             ) {
                                 Text(
                                     text = spec.label.substringBefore("·").trim(),
                                     fontSize = 12.sp,
-                                    color = if (isSel) Color.White else colors.ink2,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    color = if (isSel) colors.paper else colors.ink2,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 )
                             }
                         }
@@ -758,9 +653,9 @@ private fun SegmentEditBottomSheet(
                 }
             }
 
-            // Emotion selection chips
+            // Emotion chips
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("语气情绪", style = type.caption, color = colors.ink3, fontWeight = FontWeight.SemiBold)
+                Text("语气情绪", style = type.caption, color = colors.ink3, fontWeight = FontWeight.Medium)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -770,13 +665,13 @@ private fun SegmentEditBottomSheet(
                         Surface(
                             onClick = { selectedEmotion = emo.wireName },
                             shape = CircleShape,
-                            color = if (isSel) colors.accent else colors.surface,
-                            border = BorderStroke(1.dp, if (isSel) colors.accent else colors.line),
+                            color = if (isSel) colors.ink else colors.surface,
+                            border = BorderStroke(1.dp, if (isSel) colors.ink else colors.line),
                         ) {
                             Text(
                                 text = emotionLabelCn(emo.wireName),
                                 fontSize = 12.5.sp,
-                                color = if (isSel) Color.White else colors.ink2,
+                                color = if (isSel) colors.paper else colors.ink2,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
@@ -797,6 +692,21 @@ private fun SegmentEditBottomSheet(
                 )
             }
 
+            // Quiet single-line re-record option when audio already exists
+            if (segment.hasAudio && !addingNewChar) {
+                Column {
+                    HorizontalDivider(color = colors.line)
+                    SondyRow(
+                        title = "重新录制此句",
+                        icon = SondyIconName.Refresh,
+                        subtitle = "重新生成此句试听音频",
+                        enabled = !busy,
+                        onClick = onRegenSegment,
+                    )
+                    HorizontalDivider(color = colors.line)
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -808,8 +718,7 @@ private fun SegmentEditBottomSheet(
                     modifier = Modifier.weight(1f),
                 )
                 SondyButton(
-                    text = if (addingNewChar) "新建并分配" else "保存分配",
-                    icon = SondyIconName.Check,
+                    text = if (addingNewChar) "新建并保存" else "保存",
                     style = ButtonStyle.PRIMARY,
                     enabled = if (addingNewChar) newCharName.trim().isNotEmpty() else editedText.trim().isNotEmpty(),
                     onClick = {

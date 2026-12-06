@@ -52,6 +52,7 @@ import sondy.fasite.bluebridge.coreengine.RenderUnit
 import sondy.fasite.bluebridge.coreengine.SegmentIR
 import sondy.fasite.bluebridge.coreengine.Segmenter
 import sondy.fasite.bluebridge.coreengine.SourceIngest
+import sondy.fasite.bluebridge.coreengine.TextSanitizer
 import sondy.fasite.bluebridge.coreengine.TtsPermanentException
 import sondy.fasite.bluebridge.coreengine.TtsRateLimitedException
 import sondy.fasite.bluebridge.coreengine.TtsSynthResult
@@ -1842,7 +1843,7 @@ class RealGenerationEngine(
     private fun extractChapterText(fullBookText: String, chapter: ChapterEntity): String {
         val start = chapter.sourceStartOffset.toInt().coerceIn(0, fullBookText.length)
         val end = chapter.sourceEndOffset.toInt().coerceIn(start, fullBookText.length)
-        return fullBookText.substring(start, end)
+        return TextSanitizer.sanitizeChapter(fullBookText.substring(start, end))
     }
 
     private suspend fun updateChapterProgress(chapter: ChapterEntity, state: String, progress: Int, error: String?) {

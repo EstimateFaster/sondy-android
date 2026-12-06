@@ -475,43 +475,88 @@ fun GeneratingTaskScreen(
 
             items(item.chapters.filter { it.state != "EXCLUDED" }, key = { it.chapterId }) { ch ->
                 val live = chapterLiveProgress[ch.chapterId]
+                val isGeneratingThis = live != null || ch.state == "GENERATING"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 58.dp)
+                        .heightIn(min = 62.dp)
                         .clickable { onOpenChapterWorkbench(item.book.bookId, ch.chapterId) }
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(ch.orderIndex.toString().padStart(2, '0'), style = type.mono, color = colors.ink4)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(ch.title, style = type.body, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = ch.orderIndex.toString().padStart(2, '0'),
+                        style = type.mono,
+                        color = colors.ink4,
+                        modifier = Modifier.width(26.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = ch.title,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             text = when {
                                 live != null -> live.stageLabel
-                                ch.state == "DONE" -> "${formatDurationMs(ch.durationMs)} · 点击查看剧本"
-                                ch.state == "GENERATING" -> "正在处理 ${ch.progressPercent}%"
-                                ch.state == "FAILED" -> ch.errorMessage?.take(60) ?: "处理失败 · 点击重试"
-                                else -> "排队中 · 点击预览原文"
+                                ch.state == "DONE" -> formatDurationMs(ch.durationMs)
+                                ch.state == "GENERATING" -> "正在制作 · ${ch.progressPercent}%"
+                                ch.state == "FAILED" -> ch.errorMessage?.take(48) ?: "制作中断"
+                                else -> "等待制作"
                             },
                             style = type.caption,
                             color = when {
                                 ch.state == "FAILED" -> colors.danger
-                                live != null || ch.state == "GENERATING" -> colors.accent
+                                isGeneratingThis -> colors.accent
                                 else -> colors.ink3
                             },
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (ch.state == "DONE") {
-                        IconButton(onClick = { onPlayChapter(item.book.bookId, ch.chapterId) }) {
-                            SondyIcon(SondyIconName.Play, size = 16.dp, tint = colors.accent)
+                    when {
+                        isGeneratingThis -> {
+                            CircularProgressIndicator(
+                                color = colors.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .size(16.dp),
+                            )
                         }
-                    } else if (ch.state == "FAILED") {
-                        IconButton(onClick = { onRetryChapter(task.taskId, ch.chapterId) }) {
-                            SondyIcon(SondyIconName.Refresh, size = 16.dp, tint = colors.danger)
+                        ch.state == "DONE" -> {
+                            Surface(
+                                onClick = { onPlayChapter(item.book.bookId, ch.chapterId) },
+                                shape = CircleShape,
+                                color = colors.paper2,
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    SondyIcon(SondyIconName.Play, size = 14.dp, tint = colors.ink)
+                                }
+                            }
+                        }
+                        ch.state == "FAILED" -> {
+                            Surface(
+                                onClick = { onRetryChapter(task.taskId, ch.chapterId) },
+                                shape = CircleShape,
+                                color = colors.dangerSoft,
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    SondyIcon(SondyIconName.Refresh, size = 14.dp, tint = colors.danger)
+                                }
+                            }
+                        }
+                        else -> {
+                            SondyIcon(SondyIconName.Chevron, size = 15.dp, tint = colors.ink4)
                         }
                     }
                 }

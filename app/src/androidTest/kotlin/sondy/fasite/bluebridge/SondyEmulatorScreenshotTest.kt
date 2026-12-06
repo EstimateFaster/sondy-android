@@ -197,10 +197,38 @@ class SondyEmulatorScreenshotTest {
                 }
             },
             Triple("06_book_detail_light", ThemeMode.LIGHT) {
-                BookDetailScreen(ui.books[1], roles, player, hasMiniPlayer = false, {}, {}, { _, _ -> }, { _, _ -> }, {}, {}, {}, { _, _ -> }, {}, {})
+                BookDetailScreen(
+                    item = ui.books[1],
+                    roles = roles,
+                    playerState = player,
+                    hasMiniPlayer = false,
+                    onBack = {},
+                    onOpenGenerating = {},
+                    onPlayChapter = { _, _ -> },
+                    onRetryChapter = { _, _ -> },
+                    onOpenRoles = {},
+                    onRandomizeCover = {},
+                    onImportCoverImage = {},
+                    onRenameBook = { _, _ -> },
+                    onExportAudioToUri = { _, _ -> },
+                    onDeleteBook = {},
+                )
             },
             Triple("07_generating_light", ThemeMode.LIGHT) {
-                GeneratingTaskScreen(ui.books[0], roles, false, clock, {}, {}, {}, { _, _ -> }, {}, { _, _ -> }, {}, {})
+                GeneratingTaskScreen(
+                    item = ui.books[0],
+                    roles = roles,
+                    isOffline = false,
+                    serverClock = clock,
+                    onBack = {},
+                    onPause = {},
+                    onResume = {},
+                    onRetryChapter = { _, _ -> },
+                    onCancel = {},
+                    onPlayChapter = { _, _ -> },
+                    onOpenBook = {},
+                    onOpenRoles = {},
+                )
             },
             Triple("08_player_light", ThemeMode.LIGHT) {
                 FullPlayerScreen(player, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
