@@ -387,7 +387,7 @@ fun BookDetailScreen(
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Baseline,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("目录", style = type.head, color = colors.ink)
                             Text("${item.totalCount} 章", style = type.caption, color = colors.ink3)

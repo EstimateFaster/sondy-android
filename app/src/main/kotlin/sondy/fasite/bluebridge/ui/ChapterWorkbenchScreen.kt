@@ -551,7 +551,7 @@ private fun SegmentEditBottomSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Baseline,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "调整台词",
