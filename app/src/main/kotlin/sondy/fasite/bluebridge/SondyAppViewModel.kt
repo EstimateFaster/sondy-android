@@ -285,6 +285,8 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
             if (now - lastForegroundSyncMs >= 20_000L) {
                 lastForegroundSyncMs = now
                 refreshAllRemoteData()
+            } else {
+                refreshQuotaFromServer()
             }
         }
     }
@@ -619,6 +621,23 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 is ApiResult.Failure -> {
                     _uiState.update { it.copy(loadingMoreVoices = false) }
                     showToast(res.userFacingMessage())
+                }
+            }
+        }
+    }
+
+    fun refreshQuotaFromServer() {
+        if (!_uiState.value.isSignedIn) return
+        viewModelScope.launch {
+            when (val res = app.apiClient.getQuota()) {
+                is ApiResult.Success -> {
+                    app.sessionStore.saveCachedQuota(res.data)
+                    _uiState.update { it.copy(quota = res.data, quotaStale = false, isOffline = false) }
+                }
+                is ApiResult.Failure -> {
+                    if (res.isNetworkError) {
+                        _uiState.update { it.copy(quotaStale = true, isOffline = true) }
+                    }
                 }
             }
         }

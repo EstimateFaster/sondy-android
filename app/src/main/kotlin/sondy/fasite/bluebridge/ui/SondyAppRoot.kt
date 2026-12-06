@@ -724,6 +724,7 @@ private fun SignedInScaffold(
             }
 
             composable(SondyRoutes.SUBSCRIPTION) {
+                LaunchedEffect(Unit) { viewModel.refreshQuotaFromServer() }
                 SubscriptionCenterScreen(
                     uiState = uiState,
                     serverClock = viewModel.serverClock,
@@ -786,12 +787,16 @@ private fun SignedInScaffold(
             }
 
             composable(SondyRoutes.USAGE) {
+                LaunchedEffect(Unit) { viewModel.refreshQuotaFromServer() }
                 UsageQuotaScreen(
                     uiState = uiState,
                     serverClock = viewModel.serverClock,
                     onBack = { navController.popBackStack() },
                     onOpenSubscription = { navController.navigate(SondyRoutes.SUBSCRIPTION) },
-                    onRefresh = { viewModel.refreshAllRemoteData() },
+                    onRefresh = {
+                        viewModel.refreshQuotaFromServer()
+                        viewModel.refreshAllRemoteData()
+                    },
                 )
             }
 

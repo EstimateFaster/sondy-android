@@ -1237,12 +1237,11 @@ fun UsageQuotaScreen(
                                     .background(barColor),
                             )
                         }
-                        val footerText = when {
-                            rem >= 100 && !isBlocked && win.nextRecoveryAt == null -> "当前周期额度充足"
-                            else -> {
-                                val recoveryIso = win.eligibleAt ?: win.nextRecoveryAt ?: win.windowEnd.takeIf { it.isNotBlank() }
-                                if (recoveryIso != null) "${serverClock.formatResetLabel(recoveryIso)} 重置" else "恢复时间未知"
-                            }
+                        val recoveryIso = win.eligibleAt ?: win.nextRecoveryAt ?: win.windowEnd.takeIf { it.isNotBlank() }
+                        val footerText = if (recoveryIso != null) {
+                            "${serverClock.formatResetLabel(recoveryIso)} 重置"
+                        } else {
+                            "以云端周期为准"
                         }
                         Text(footerText, style = type.caption, color = colors.ink3)
                         Spacer(Modifier.height(6.dp))
