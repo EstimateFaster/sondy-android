@@ -140,6 +140,7 @@ class FishTtsClient(
                     reqBuilder.header("model", activeModel)
                 }
 
+                var switchModel = false
                 try {
                     client.newCall(reqBuilder.build()).execute().use { resp ->
                         val code = resp.code
@@ -168,7 +169,8 @@ class FishTtsClient(
                             // If Fish primary model fails with 400/404, try fallbackModel if configured
                             if (activeModel != modelsToTry.last() && (code == 400 || code == 404)) {
                                 lastError = TtsPermanentException(code, "TTS model $activeModel HTTP $code: $snippet")
-                                break
+                                switchModel = true
+                                return@use
                             }
                             throw TtsPermanentException(code, "TTS HTTP $code: $snippet")
                         }
@@ -182,6 +184,7 @@ class FishTtsClient(
                             delay(backoffMs(attempt, retryAfter))
                         }
                     }
+                    if (switchModel) break
                 } catch (e: TtsPermanentException) {
                     if (activeModel == modelsToTry.last()) throw e
                     lastError = e
