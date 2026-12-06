@@ -135,8 +135,8 @@ class FishTtsClient(
         var totalAttempts = 0
 
         for (activeModel in modelsToTry) {
-            val payload = buildRequestPayload(unit, activeModel)
             val url = normalizeEndpoint(endpointUrl, adapter)
+            var currentVoiceOverride: String? = null
 
             for (attempt in 1..maxAttempts) {
                 totalAttempts++
@@ -145,6 +145,7 @@ class FishTtsClient(
                     throw TtsPermanentException(401, "TTS API key is empty or cleared")
                 }
 
+                val payload = buildRequestPayload(unit, activeModel, currentVoiceOverride)
                 val reqBuilder = Request.Builder()
                     .url(url)
                     .header("Authorization", "Bearer $apiKey")
@@ -156,6 +157,7 @@ class FishTtsClient(
                 }
 
                 var switchModel = false
+                var retryWithFallbackVoice = false
                 try {
                     client.newCall(reqBuilder.build()).execute().use { resp ->
                         val code = resp.code
@@ -181,6 +183,19 @@ class FishTtsClient(
                         val snippet = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
                             .replace('\n', ' ').take(240)
                         if (code in PERMANENT_STATUS || (code in 400..499 && code !in TRANSIENT_STATUS)) {
+                            // If a community Fish Audio voice was removed upstream (400 Reference not found),
+                            // recover gracefully with a verified same-gender fallback voice instead of failing!
+                            if (adapter == "fish" && code == 400 && currentVoiceOverride == null &&
+                                snippet.contains("reference", ignoreCase = true)
+                            ) {
+                                val fallbackVoice = safeFallbackVoiceFor(unit)
+                                val originalResolved = VoicePool.resolveFishVoiceId(unit.voiceId)
+                                if (fallbackVoice != originalResolved) {
+                                    currentVoiceOverride = fallbackVoice
+                                    retryWithFallbackVoice = true
+                                    return@use
+                                }
+                            }
                             // If Fish primary model fails with 400/404, try fallbackModel if configured
                             if (activeModel != modelsToTry.last() && (code == 400 || code == 404)) {
                                 lastError = TtsPermanentException(code, "TTS model $activeModel HTTP $code: $snippet")
@@ -199,6 +214,7 @@ class FishTtsClient(
                             delay(backoffMs(attempt, retryAfter))
                         }
                     }
+                    if (retryWithFallbackVoice) continue
                     if (switchModel) break
                 } catch (e: TtsPermanentException) {
                     if (activeModel == modelsToTry.last()) throw e
@@ -215,7 +231,18 @@ class FishTtsClient(
         throw lastError ?: IOException("TTS synthesis failed after $totalAttempts attempts")
     }
 
-    private fun buildRequestPayload(unit: RenderUnit, activeModel: String): String {
+    private fun safeFallbackVoiceFor(unit: RenderUnit): String {
+        val cat = unit.voiceCategory.lowercase()
+        return when {
+            unit.kind == "narration" || cat == VoicePool.NARRATOR_CATEGORY -> VoicePool.NARRATOR_VOICE_ID
+            cat.contains("female") || cat.contains("girl") || cat.contains("woman") || cat.contains("lady") ->
+                "03397b4c4be74759b72533b663fbd001" // female_lead_gentle (live-verified)
+            else ->
+                "5c353fdb312f4888836a9a5680099ef0" // male_lead_steady (live-verified)
+        }
+    }
+
+    private fun buildRequestPayload(unit: RenderUnit, activeModel: String, overrideVoiceId: String? = null): String {
         return when (adapter) {
             "openai" -> buildJsonObject {
                 put("model", activeModel.ifBlank { "tts-1" })
@@ -226,7 +253,7 @@ class FishTtsClient(
             }.toString()
             else -> buildJsonObject {
                 put("text", unit.ttsText)
-                val resolvedRef = VoicePool.resolveFishVoiceId(unit.voiceId)
+                val resolvedRef = overrideVoiceId ?: VoicePool.resolveFishVoiceId(unit.voiceId)
                 if (resolvedRef.isNotBlank()) put("reference_id", resolvedRef)
                 put("format", "mp3")
                 put("mp3_bitrate", 64)

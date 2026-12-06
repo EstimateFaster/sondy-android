@@ -284,6 +284,55 @@ class PlannerTtsAndAudioTest {
         assertEquals(plan.units.first().cacheKey, single.cacheKey)
     }
 
+    @Test
+    fun fishTtsClientFallsBackGracefullyOnReferenceNotFound400() = runTest {
+        val workDir = Files.createTempDirectory("sondy-tts-ref-fallback").toFile()
+        val server = MockWebServer()
+        server.start()
+        try {
+            val realMp3 = File(workDir, "sample.mp3")
+            val rawPcm = writeSinePcmFile(File(workDir, "sine.pcm"), 44100 / 2)
+            Jump3rMp3Encoder().encodePcmFileToMp3(rawPcm, 44100L / 2, 1.0f, realMp3)
+            val mp3Bytes = realMp3.readBytes()
+
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"status":400,"message":"Reference not found"}"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(mp3Bytes)))
+
+            val client = FishTtsClient(
+                endpointUrl = server.url("/v1/tts").toString(),
+                modelName = FishTtsClient.DEFAULT_MODEL,
+                apiKeyProvider = { "test-fish-key" },
+                cacheDir = File(workDir, "cache"),
+                baseBackoffMs = 10L,
+            )
+            val unit = RenderUnit(
+                unitId = "u0002",
+                index = 0,
+                segmentIds = listOf("s0002"),
+                kind = "dialogue",
+                speakerId = "c001",
+                voiceId = "6476d92f939b484699e083412138e08e",
+                voiceCategory = "male_lead_young",
+                emotion = "calm",
+                text = "我一直都在等你。",
+                ttsText = "[calm] 我一直都在等你。",
+                utf8Bytes = 31,
+                pauseAfterMs = 300,
+                cacheKey = RenderPlanner.computeCacheKey("我一直都在等你。", "calm", "6476d92f939b484699e083412138e08e", null, FishTtsClient.DEFAULT_MODEL),
+            )
+            val result = client.synthesize(unit)
+            assertFalse(result.fromCache)
+            assertEquals(2, result.attempts)
+            val firstReq = server.takeRequest().body.readUtf8()
+            val secondReq = server.takeRequest().body.readUtf8()
+            assertTrue(firstReq.contains("6476d92f939b484699e083412138e08e"))
+            assertTrue(secondReq.contains("5c353fdb312f4888836a9a5680099ef0"))
+        } finally {
+            server.shutdown()
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun writeSinePcmFile(file: File, sampleCount: Int): File {
         val buf = ByteBuffer.allocate(sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until sampleCount) {
