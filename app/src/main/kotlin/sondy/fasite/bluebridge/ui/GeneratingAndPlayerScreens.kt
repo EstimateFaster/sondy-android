@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import sondy.fasite.bluebridge.BookWithChapters
 import sondy.fasite.bluebridge.data.db.RoleBindingEntity
 import sondy.fasite.bluebridge.designsystem.*
+import sondy.fasite.bluebridge.engine.ChapterLiveProgress
 import sondy.fasite.bluebridge.engine.GenerationStage
 import sondy.fasite.bluebridge.engine.TaskState
 import sondy.fasite.bluebridge.network.ServerClock
@@ -50,6 +51,7 @@ import sondy.fasite.bluebridge.player.PlayerUiState
 fun GeneratingTaskScreen(
     item: BookWithChapters?,
     roles: List<RoleBindingEntity>,
+    chapterLiveProgress: Map<String, ChapterLiveProgress> = emptyMap(),
     isOffline: Boolean,
     serverClock: ServerClock,
     onBack: () -> Unit,
@@ -59,6 +61,7 @@ fun GeneratingTaskScreen(
     onCancel: (String) -> Unit,
     onPlayChapter: (String, String?) -> Unit,
     onOpenBook: (String) -> Unit,
+    onOpenChapterWorkbench: (bookId: String, chapterId: String) -> Unit = { _, _ -> },
     onOpenRoles: (String) -> Unit,
 ) {
     val colors = SondyTheme.colors
@@ -258,7 +261,9 @@ fun GeneratingTaskScreen(
                                             modifier = Modifier.padding(bottom = 8.dp, start = 2.dp),
                                         )
                                     }
-                                    Column(horizontalAlignment = Alignment.End) {
+                                    Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1f, fill = false)) {
+                                        val activeLive = task.currentChapterId?.let { chapterLiveProgress[it] }
+                                            ?: item.chapters.firstNotNullOfOrNull { chapterLiveProgress[it.chapterId] }
                                         Text(
                                             text = "${task.completedChapters} / ${task.totalChapters} 章",
                                             style = type.mono.copy(fontWeight = FontWeight.Medium),
@@ -266,13 +271,32 @@ fun GeneratingTaskScreen(
                                         )
                                         Text(
                                             text = when (state) {
-                                                TaskState.FAILED -> task.errorMessage ?: "单章生成失败"
-                                                TaskState.PAUSED -> "已暂停"
+                                                TaskState.FAILED -> task.errorMessage ?: "单章处理失败"
+                                                TaskState.WAITING_NETWORK -> task.errorMessage ?: "等待网络恢复"
+                                                TaskState.WAITING_ENTITLEMENT -> task.errorMessage ?: "当前方案受限"
+                                                TaskState.PAUSED -> task.errorMessage ?: "已暂停"
                                                 TaskState.CANCELLED -> "已保留已完成章节"
-                                                else -> stage.displayLabel
+                                                else -> activeLive?.stageLabel ?: stage.displayLabel
                                             },
                                             style = type.caption,
-                                            color = colors.panelInk2,
+                                            color = if (!task.errorMessage.isNullOrBlank() && state != TaskState.RUNNING) Color(0xFFFFB4A2) else colors.panelInk2,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.End,
+                                        )
+                                    }
+                                }
+                                if (!task.errorMessage.isNullOrBlank() && state != TaskState.RUNNING && state != TaskState.COMPLETED && state != TaskState.CANCELLED) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0x33E17C63),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "原因：${task.errorMessage}",
+                                            style = type.caption,
+                                            color = Color(0xFFFFCFC4),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                         )
                                     }
                                 }
@@ -450,17 +474,12 @@ fun GeneratingTaskScreen(
             }
 
             items(item.chapters.filter { it.state != "EXCLUDED" }, key = { it.chapterId }) { ch ->
+                val live = chapterLiveProgress[ch.chapterId]
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .then(
-                            when (ch.state) {
-                                "DONE" -> Modifier.clickable { onPlayChapter(item.book.bookId, ch.chapterId) }
-                                "FAILED" -> Modifier.clickable { onRetryChapter(task.taskId, ch.chapterId) }
-                                else -> Modifier
-                            },
-                        )
+                        .heightIn(min = 58.dp)
+                        .clickable { onOpenChapterWorkbench(item.book.bookId, ch.chapterId) }
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -469,24 +488,31 @@ fun GeneratingTaskScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(ch.title, style = type.body, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            text = when (ch.state) {
-                                "DONE" -> formatDurationMs(ch.durationMs)
-                                "GENERATING" -> "正在处理 ${ch.progressPercent}%"
-                                "FAILED" -> "生成失败 · 点击重试"
-                                else -> "排队中"
+                            text = when {
+                                live != null -> live.stageLabel
+                                ch.state == "DONE" -> "${formatDurationMs(ch.durationMs)} · 点击查看剧本"
+                                ch.state == "GENERATING" -> "正在处理 ${ch.progressPercent}%"
+                                ch.state == "FAILED" -> ch.errorMessage?.take(60) ?: "处理失败 · 点击重试"
+                                else -> "排队中 · 点击预览原文"
                             },
                             style = type.caption,
-                            color = when (ch.state) {
-                                "FAILED" -> colors.danger
-                                "GENERATING" -> colors.accent
+                            color = when {
+                                ch.state == "FAILED" -> colors.danger
+                                live != null || ch.state == "GENERATING" -> colors.accent
                                 else -> colors.ink3
                             },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (ch.state == "DONE") {
-                        SondyIcon(SondyIconName.Play, size = 16.dp, tint = colors.accent)
+                        IconButton(onClick = { onPlayChapter(item.book.bookId, ch.chapterId) }) {
+                            SondyIcon(SondyIconName.Play, size = 16.dp, tint = colors.accent)
+                        }
                     } else if (ch.state == "FAILED") {
-                        SondyIcon(SondyIconName.Refresh, size = 16.dp, tint = colors.danger)
+                        IconButton(onClick = { onRetryChapter(task.taskId, ch.chapterId) }) {
+                            SondyIcon(SondyIconName.Refresh, size = 16.dp, tint = colors.danger)
+                        }
                     }
                 }
                 HorizontalDivider(color = colors.line)

@@ -73,6 +73,9 @@ interface ChapterDao {
     suspend fun getChaptersSync(bookId: String): List<ChapterEntity>
 
     @Query("SELECT * FROM chapters WHERE chapterId = :chapterId LIMIT 1")
+    fun observeChapter(chapterId: String): Flow<ChapterEntity?>
+
+    @Query("SELECT * FROM chapters WHERE chapterId = :chapterId LIMIT 1")
     suspend fun getChapter(chapterId: String): ChapterEntity?
 
     @Query("SELECT c.* FROM chapters c INNER JOIN books b ON c.bookId = b.bookId WHERE b.ownerId = :ownerId ORDER BY c.orderIndex ASC")
@@ -101,6 +104,9 @@ interface ChapterDao {
 
 @Dao
 interface TaskDao {
+    @Query("SELECT * FROM tasks ORDER BY updatedAt DESC")
+    fun observeAllTasks(): Flow<List<TaskEntity>>
+
     @Query("SELECT * FROM tasks WHERE ownerId = :ownerId ORDER BY updatedAt DESC")
     fun observeTasks(ownerId: String): Flow<List<TaskEntity>>
 
@@ -155,6 +161,15 @@ interface CharacterRegistryDao {
 
 @Dao
 interface ChapterArtifactDao {
+    @Query("SELECT * FROM chapter_artifacts WHERE chapterId = :chapterId LIMIT 1")
+    fun observeArtifact(chapterId: String): Flow<ChapterArtifactEntity?>
+
+    @Query("SELECT * FROM chapter_artifacts WHERE bookId = :bookId")
+    fun observeArtifactsForBook(bookId: String): Flow<List<ChapterArtifactEntity>>
+
+    @Query("SELECT a.* FROM chapter_artifacts a INNER JOIN books b ON a.bookId = b.bookId WHERE b.ownerId = :ownerId")
+    fun observeAllArtifactsForOwner(ownerId: String): Flow<List<ChapterArtifactEntity>>
+
     @Query("SELECT * FROM chapter_artifacts WHERE chapterId = :chapterId LIMIT 1")
     suspend fun getArtifact(chapterId: String): ChapterArtifactEntity?
 

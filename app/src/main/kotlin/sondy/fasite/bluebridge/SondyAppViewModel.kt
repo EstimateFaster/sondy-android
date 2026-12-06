@@ -98,6 +98,10 @@ data class SondyUiState(
     val orders: List<OrderDto> = emptyList(),
     val ordersNextCursor: String? = null,
     val books: List<BookWithChapters> = emptyList(),
+    val chapterArtifacts: Map<String, ChapterArtifactEntity> = emptyMap(),
+    val chapterWorkbench: ChapterWorkbenchData? = null,
+    val workbenchLoading: Boolean = false,
+    val auditioningSegmentId: String? = null,
     val modelProfiles: List<ModelProfileEntity> = emptyList(),
     val storageStats: StorageStats = StorageStats(0, 0, 0, 0),
     val draftImport: DraftImportState? = null,
@@ -165,6 +169,13 @@ data class SondyUiState(
         }
 }
 
+private data class QuadLocalState(
+    val books: List<BookWithChapters>,
+    val profiles: List<ModelProfileEntity>,
+    val stats: StorageStats,
+    val artifacts: Map<String, ChapterArtifactEntity>,
+)
+
 class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SondyUiState())
@@ -172,6 +183,9 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
 
     val playerState = app.audioPlayer.state
     val auditionVoiceId = app.audioPlayer.auditionVoiceId
+    val chapterLiveProgress: StateFlow<Map<String, ChapterLiveProgress>> =
+        (app.generationEngine as? RealGenerationEngine)?.chapterLiveProgress
+            ?: MutableStateFlow(emptyMap())
     val serverClock: ServerClock get() = app.apiClient.serverClock
 
     private var ownerDataJob: kotlinx.coroutines.Job? = null
@@ -286,7 +300,8 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 app.database.chapterDao().observeAllChaptersForOwner(ownerId),
                 app.database.taskDao().observeTasks(ownerId),
                 app.database.modelProfileDao().observeProfiles(ownerId),
-            ) { books, allChapters, tasks, profiles ->
+                app.database.chapterArtifactDao().observeAllArtifactsForOwner(ownerId),
+            ) { books, allChapters, tasks, profiles, artifacts ->
                 val chaptersByBook = allChapters.groupBy { it.bookId }
                 val tasksByBook = tasks.groupBy { it.bookId }
                 val hydrated = books.map { book ->
@@ -302,14 +317,19 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 val stats = withContext(Dispatchers.IO) {
                     app.storage.computeStorageStats(ownerId, playableCount)
                 }
-                Triple(hydrated, profiles, stats)
-            }.collect { (hydrated, profiles, stats) ->
+                QuadLocalState(hydrated, profiles, stats, artifacts.associateBy { it.chapterId })
+            }.collect { local ->
+                val openWb = _uiState.value.chapterWorkbench
                 _uiState.update {
                     it.copy(
-                        books = hydrated,
-                        modelProfiles = profiles,
-                        storageStats = stats,
+                        books = local.books,
+                        chapterArtifacts = local.artifacts,
+                        modelProfiles = local.profiles,
+                        storageStats = local.stats,
                     )
+                }
+                if (openWb != null) {
+                    refreshChapterWorkbenchSilently(openWb.bookId, openWb.chapterId)
                 }
             }
         }
@@ -1048,7 +1068,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                             title = result.suggestedTitle,
                             cover = cover,
                             selectedIndices = result.chapters.map { ch -> ch.orderIndex }.toSet(),
-                            narratorVoiceId = defaultVoice?.voiceId.orEmpty(),
+                            narratorVoiceId = defaultVoice?.providerVoiceId?.ifBlank { defaultVoice.voiceId }.orEmpty(),
                             narratorVoiceName = defaultVoice?.name ?: "自动选择",
                         ),
                     )
@@ -1094,8 +1114,11 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
     }
 
     fun updateDraftNarratorVoice(voiceId: String, voiceName: String) {
+        val resolved = _uiState.value.voices.firstOrNull { it.voiceId == voiceId || it.providerVoiceId == voiceId }
+            ?.let { it.providerVoiceId.ifBlank { it.voiceId } }
+            ?: voiceId
         _uiState.update {
-            it.copy(draftImport = it.draftImport?.copy(narratorVoiceId = voiceId, narratorVoiceName = voiceName))
+            it.copy(draftImport = it.draftImport?.copy(narratorVoiceId = resolved, narratorVoiceName = voiceName))
         }
     }
 
@@ -1287,25 +1310,46 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
     }
 
     fun startGenerationForBook(bookId: String, onStarted: (String) -> Unit) {
-        val ownerId = _uiState.value.activeOwnerId
         val item = _uiState.value.books.firstOrNull { it.book.bookId == bookId } ?: return
         val pendingIds = item.chapters
             .filter { it.state != "DONE" && it.state != "EXCLUDED" }
-            .map { ChapterId(it.chapterId) }
+            .map { it.chapterId }
         if (pendingIds.isEmpty()) {
             showToast("全部章节已完成")
+            return
+        }
+        startCustomGeneration(
+            bookId = bookId,
+            chapterIds = pendingIds,
+            mode = GenerationRunMode.FULL,
+            forceReparse = false,
+            onStarted = { onStarted(bookId) },
+        )
+    }
+
+    fun startCustomGeneration(
+        bookId: String,
+        chapterIds: List<String>,
+        mode: GenerationRunMode = GenerationRunMode.FULL,
+        forceReparse: Boolean = false,
+        onStarted: () -> Unit = {},
+    ) {
+        val ownerId = _uiState.value.activeOwnerId
+        val item = _uiState.value.books.firstOrNull { it.book.bookId == bookId } ?: return
+        if (chapterIds.isEmpty()) {
+            showToast("请至少选择一个章节")
             return
         }
         viewModelScope.launch {
             val llm = _uiState.value.modelProfiles.firstOrNull { it.kind == "LLM" && it.selected }
             val tts = _uiState.value.modelProfiles.firstOrNull { it.kind == "TTS" && it.selected }
-            val mode = runCatching { NarrationMode.valueOf(item.book.narrationMode) }
+            val narrationMode = runCatching { NarrationMode.valueOf(item.book.narrationMode) }
                 .getOrDefault(NarrationMode.MULTI_ROLE)
             val request = GenerationRequest(
                 bookId = bookId,
                 ownerId = ownerId,
-                chapterIds = pendingIds,
-                narrationMode = mode,
+                chapterIds = chapterIds.map(::ChapterId),
+                narrationMode = narrationMode,
                 llmProfileRef = ModelProfileRef(
                     profileId = llm?.profileId ?: "builtin-llm",
                     isBuiltin = llm?.isBuiltin ?: true,
@@ -1320,14 +1364,147 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 configRevision = _uiState.value.appConfig?.configVersion ?: 0,
             )
             runCatching {
-                app.generationEngine.enqueue(request)
+                val realEngine = app.generationEngine as? RealGenerationEngine
+                if (realEngine != null) {
+                    realEngine.enqueueWithMode(request, mode = mode, forceReparse = forceReparse)
+                } else {
+                    app.generationEngine.enqueue(request)
+                }
             }.onSuccess {
-                showToast("已开始生成 ${pendingIds.size} 个章节")
-                onStarted(bookId)
+                showToast("已加入队列：${chapterIds.size} 章 · ${mode.displayLabel}")
+                onStarted()
             }.onFailure { err ->
-                showToast(err.message ?: "暂时无法开始生成")
+                showToast(err.message ?: "暂时无法开始处理")
             }
         }
+    }
+
+    // --- Story Forge Transparent Chapter Workbench ---
+
+    fun openChapterWorkbench(bookId: String, chapterId: String) {
+        val ownerId = _uiState.value.activeOwnerId
+        if (ownerId.isBlank()) return
+        val realEngine = app.generationEngine as? RealGenerationEngine ?: return
+        _uiState.update { it.copy(workbenchLoading = true) }
+        viewModelScope.launch {
+            val loaded = runCatching { realEngine.loadChapterWorkbench(ownerId, bookId, chapterId) }.getOrNull()
+            _uiState.update { it.copy(chapterWorkbench = loaded, workbenchLoading = false) }
+        }
+    }
+
+    private fun refreshChapterWorkbenchSilently(bookId: String, chapterId: String) {
+        val ownerId = _uiState.value.activeOwnerId
+        if (ownerId.isBlank()) return
+        val realEngine = app.generationEngine as? RealGenerationEngine ?: return
+        viewModelScope.launch {
+            val loaded = runCatching { realEngine.loadChapterWorkbench(ownerId, bookId, chapterId) }.getOrNull()
+            if (loaded != null && _uiState.value.chapterWorkbench?.chapterId == chapterId) {
+                _uiState.update { it.copy(chapterWorkbench = loaded) }
+            }
+        }
+    }
+
+    fun closeChapterWorkbench() {
+        app.audioPlayer.stopVoicePreview()
+        _uiState.update { it.copy(chapterWorkbench = null, workbenchLoading = false, auditioningSegmentId = null) }
+    }
+
+    fun updateWorkbenchSegment(
+        bookId: String,
+        chapterId: String,
+        segmentId: String,
+        speakerId: String,
+        emotion: String,
+        newText: String?,
+    ) {
+        val ownerId = _uiState.value.activeOwnerId
+        val realEngine = app.generationEngine as? RealGenerationEngine ?: return
+        viewModelScope.launch {
+            runCatching {
+                realEngine.updateSegmentAssignment(ownerId, bookId, chapterId, segmentId, speakerId, emotion, newText)
+            }.onSuccess { updated ->
+                if (updated != null) {
+                    _uiState.update { it.copy(chapterWorkbench = updated) }
+                    showToast("已保存分配，重生成本章时仅合成改动句，其余沿用缓存")
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: "保存台词分配失败")
+            }
+        }
+    }
+
+    fun addCharacterAndAssignSegment(
+        bookId: String,
+        chapterId: String,
+        segmentId: String,
+        name: String,
+        voiceCategory: String,
+        emotion: String,
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            showToast("角色名不能为空")
+            return
+        }
+        val ownerId = _uiState.value.activeOwnerId
+        val realEngine = app.generationEngine as? RealGenerationEngine ?: return
+        viewModelScope.launch {
+            runCatching {
+                val created = realEngine.addBookCharacter(bookId, cleanName, voiceCategory)
+                realEngine.updateSegmentAssignment(ownerId, bookId, chapterId, segmentId, created.stableId, emotion, null)
+            }.onSuccess { updated ->
+                if (updated != null) {
+                    _uiState.update { it.copy(chapterWorkbench = updated) }
+                    showToast("已新建角色「$cleanName」并完成分配")
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: "新建角色失败")
+            }
+        }
+    }
+
+    fun auditionWorkbenchSegment(
+        bookId: String,
+        chapterId: String,
+        segmentId: String,
+        forceRegen: Boolean = false,
+    ) {
+        val ownerId = _uiState.value.activeOwnerId
+        val realEngine = app.generationEngine as? RealGenerationEngine ?: return
+        val playKey = "seg::$chapterId::$segmentId"
+        if (!forceRegen && app.audioPlayer.auditionVoiceId.value == playKey) {
+            app.audioPlayer.stopVoicePreview()
+            return
+        }
+        _uiState.update { it.copy(auditioningSegmentId = segmentId) }
+        viewModelScope.launch {
+            val res = realEngine.auditionSegment(ownerId, bookId, chapterId, segmentId, forceRegen)
+            _uiState.update { it.copy(auditioningSegmentId = null) }
+            res.onSuccess { audioFile ->
+                refreshChapterWorkbenchSilently(bookId, chapterId)
+                val ok = app.audioPlayer.playLocalSnippet(playKey, audioFile)
+                if (!ok) showToast("试听音频播放失败")
+            }.onFailure { err ->
+                showToast(err.message ?: "逐句试听合成失败")
+            }
+        }
+    }
+
+    fun playWorkbenchCachedSegments(bookId: String, chapterId: String, startSegmentId: String? = null) {
+        val wb = _uiState.value.chapterWorkbench ?: return
+        val cached = wb.segments.mapNotNull { seg ->
+            seg.cachedAudioPath?.let { path -> ("seg::$chapterId::${seg.segmentId}") to File(path) }
+        }
+        if (cached.isEmpty()) {
+            showToast("当前还没有已合成的片段音频，点击单句播放按钮可即时逐句试听")
+            return
+        }
+        val startIdx = if (startSegmentId != null) {
+            cached.indexOfFirst { it.first == "seg::$chapterId::$startSegmentId" }.coerceAtLeast(0)
+        } else {
+            0
+        }
+        app.audioPlayer.playLocalSnippetQueue(cached, startIdx)
     }
 
     fun pauseTask(taskId: String) {

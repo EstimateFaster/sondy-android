@@ -5,33 +5,41 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import sondy.fasite.bluebridge.BuildConfig
 import sondy.fasite.bluebridge.coreengine.AudioAssembler
 import sondy.fasite.bluebridge.coreengine.ChapterCompileConfig
-import sondy.fasite.bluebridge.coreengine.ChapterCompileException
 import sondy.fasite.bluebridge.coreengine.ChapterCompiler
 import sondy.fasite.bluebridge.coreengine.ChapterIR
-import sondy.fasite.bluebridge.coreengine.ChapterRenderPlan
+import sondy.fasite.bluebridge.coreengine.CharacterRecord
 import sondy.fasite.bluebridge.coreengine.CharacterRegistry
+import sondy.fasite.bluebridge.coreengine.CharMap
 import sondy.fasite.bluebridge.coreengine.ChunkCheckpoint
 import sondy.fasite.bluebridge.coreengine.ChunkCompileStat
 import sondy.fasite.bluebridge.coreengine.DirectOpenAiLlmClient
+import sondy.fasite.bluebridge.coreengine.Emotion
 import sondy.fasite.bluebridge.coreengine.EphemeralSecret
 import sondy.fasite.bluebridge.coreengine.FishTtsClient
+import sondy.fasite.bluebridge.coreengine.IrCoverage
 import sondy.fasite.bluebridge.coreengine.Jump3rMp3Encoder
 import sondy.fasite.bluebridge.coreengine.LeaseCryptoClient
 import sondy.fasite.bluebridge.coreengine.LlmAnnotationClient
@@ -41,6 +49,8 @@ import sondy.fasite.bluebridge.coreengine.LlmRateLimitedException
 import sondy.fasite.bluebridge.coreengine.RegistrySnapshot
 import sondy.fasite.bluebridge.coreengine.RenderPlanner
 import sondy.fasite.bluebridge.coreengine.RenderUnit
+import sondy.fasite.bluebridge.coreengine.SegmentIR
+import sondy.fasite.bluebridge.coreengine.Segmenter
 import sondy.fasite.bluebridge.coreengine.SourceIngest
 import sondy.fasite.bluebridge.coreengine.TtsPermanentException
 import sondy.fasite.bluebridge.coreengine.TtsRateLimitedException
@@ -64,24 +74,26 @@ import sondy.fasite.bluebridge.network.dto.LeaseUsageReportDto
 import sondy.fasite.bluebridge.network.dto.QuotaDto
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLException
 
 /**
- * Production native Kotlin audiobook generation engine (E01–E05).
+ * Production native Kotlin audiobook generation engine (E01–E06 + Story Forge Transparent Workbench).
  *
- * Architecture & invariants:
+ * Key guarantees:
  * - Pure Kotlin native sparse-annotation compiler (`PROTOCOL_V1` + `p2`) + Story Forge 63-voice pool.
- * - Direct Android -> Provider HTTPS calls (DeepSeek V4.1 Flash + Fish Audio free TTS or custom models).
- * - Built-in models acquire on-demand hybrid-encrypted leases from Sondy Cloud (`POST /v1/generation/leases`),
- *   decrypt API keys strictly in RAM via [EphemeralSecret], settle/release metadata, and wipe keys immediately.
- * - Custom models read keys strictly from Android Keystore ([SecureModelKeyStore]), bypass Cloud entirely,
- *   and consume zero built-in quota.
- * - Global concurrency gates: LLM = 2, TTS = 4; multi-book parallel; per-book sequential character commits;
- *   chapter `i+1` compilation overlaps chapter `i` TTS + audio stitching!
- * - Chapter-by-chapter immediate playback: each chapter atomically commits `.mp3` and `DONE` state as soon
- *   as finished.
- * - Crash recovery, pause/cancel, failed-chapter-only retry, manual quota-exhausted resume.
+ * - Normalizes all voice IDs via [VoicePool.resolveFishVoiceId] so Fish Audio never receives invalid DB PKs.
+ * - Chapter-batch TTS leases (up to 24 uncached units per lease) + [NonCancellable] lease release/settle
+ *   so zero `ACTIVE` leases ever leak and quota updates stay smooth & exact.
+ * - Supports `FULL` (parse+render), `PARSE_ONLY` (script allocation only), `RENDER_ONLY`,
+ *   per-sentence audition (`auditionSegment`), inline script editing (`updateSegmentAssignment`),
+ *   and real-time global chapter progress synchronization (`chapterLiveProgress`).
  */
 class RealGenerationEngine(
     private val appContext: Context,
@@ -98,16 +110,20 @@ class RealGenerationEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    // Global concurrency gates (01_ENGINE.md: LLM = 2, TTS = 4)
+    // Global concurrency gates (LLM = 2, TTS = 4)
     private val llmGate = Semaphore(permits = 2)
     private val ttsGate = Semaphore(permits = 4)
 
     // Per-book sequential character-registry commit lock
     private val bookLocks = ConcurrentHashMap<String, Mutex>()
-    // Active task jobs keyed by taskId
+    // Active task jobs & run options keyed by taskId
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val taskRunModes = ConcurrentHashMap<String, Pair<GenerationRunMode, Boolean>>()
     // Track live ephemeral secrets so logout/cancel wipes them immediately
     private val liveSecrets = ConcurrentHashMap.newKeySet<EphemeralSecret>()
+
+    private val _chapterLiveProgress = MutableStateFlow<Map<String, ChapterLiveProgress>>(emptyMap())
+    val chapterLiveProgress: StateFlow<Map<String, ChapterLiveProgress>> = _chapterLiveProgress.asStateFlow()
 
     private val mp3Encoder = Jump3rMp3Encoder()
 
@@ -115,7 +131,7 @@ class RealGenerationEngine(
     private data class StoredChunkCheckpoint(
         val chunkId: String,
         val rawOutput: String,
-        val annotations: Map<String, List<String>>, // segId -> [speakerId, emotion]
+        val annotations: Map<String, List<String>>,
         val noDialogueIds: List<String>,
         val stat: ChunkCompileStat,
     )
@@ -139,8 +155,6 @@ class RealGenerationEngine(
 
     private suspend fun recoverInterruptedTasks() {
         runCatching {
-            val allBooks = mutableListOf<String>()
-            // Mark any leftover RUNNING/QUEUED tasks from a killed process as PAUSED cleanly
             val db = database.openHelper.writableDatabase
             val now = System.currentTimeMillis()
             db.execSQL(
@@ -150,11 +164,23 @@ class RealGenerationEngine(
             db.execSQL(
                 "UPDATE chapters SET state = 'PENDING', progressPercent = 0 WHERE state = 'GENERATING'",
             )
-            allBooks.clear()
+            db.execSQL(
+                "UPDATE chapter_artifacts SET parseStatus = 'PENDING' WHERE parseStatus = 'COMPILING'",
+            )
+            db.execSQL(
+                "UPDATE chapter_artifacts SET audioStatus = 'PENDING' WHERE audioStatus = 'SYNTHESIZING'",
+            )
         }
     }
 
-    override suspend fun enqueue(request: GenerationRequest): TaskId {
+    override suspend fun enqueue(request: GenerationRequest): TaskId =
+        enqueueWithMode(request, GenerationRunMode.FULL, forceReparse = false)
+
+    suspend fun enqueueWithMode(
+        request: GenerationRequest,
+        mode: GenerationRunMode = GenerationRunMode.FULL,
+        forceReparse: Boolean = false,
+    ): TaskId {
         val activeTasks = database.taskDao().getActiveTasksForBook(request.bookId)
         val activeChapterIds = activeTasks.flatMap { parseChapterIds(it.chapterIdsJson) }.map(::ChapterId).toSet()
         GenerationStateMachine.validateNoChapterOverlap(
@@ -166,8 +192,16 @@ class RealGenerationEngine(
         val now = System.currentTimeMillis()
         val taskId = "task_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         val chapters = database.chapterDao().getChaptersSync(request.bookId)
+        val artifacts = database.chapterArtifactDao().getArtifactsForBook(request.bookId).associateBy { it.chapterId }
         val selectedSet = request.chapterIds.map { it.value }.toSet()
-        val alreadyDone = chapters.count { it.chapterId in selectedSet && it.state == "DONE" && storage.isPlayableAudioFile(it.audioPath) }
+        val alreadyDone = when (mode) {
+            GenerationRunMode.PARSE_ONLY -> if (forceReparse) 0 else chapters.count {
+                it.chapterId in selectedSet && artifacts[it.chapterId]?.parseStatus == "DONE"
+            }
+            else -> chapters.count {
+                it.chapterId in selectedSet && it.state == "DONE" && storage.isPlayableAudioFile(it.audioPath) && !forceReparse
+            }
+        }
 
         val entity = TaskEntity(
             taskId = taskId,
@@ -178,7 +212,7 @@ class RealGenerationEngine(
             completedChapters = alreadyDone,
             totalChapters = request.chapterIds.size,
             currentChapterId = request.chapterIds.firstOrNull()?.value,
-            stage = GenerationStage.ANALYZE_TEXT.name,
+            stage = if (mode == GenerationRunMode.RENDER_ONLY) GenerationStage.SYNTHESIZE_AUDIO.name else GenerationStage.ANALYZE_TEXT.name,
             progressFraction = if (request.chapterIds.isNotEmpty()) alreadyDone.toFloat() / request.chapterIds.size else 0f,
             chapterIdsJson = json.encodeToString(request.chapterIds.map { it.value }),
             llmProfileName = request.llmProfileRef.displayName,
@@ -189,19 +223,24 @@ class RealGenerationEngine(
         )
         database.taskDao().upsertTask(entity)
 
-        // Reset failed chapters in selection back to PENDING before running
-        chapters.filter { it.chapterId in selectedSet && it.state == "FAILED" }.forEach { ch ->
+        // Reset failed chapters (or all selected when forceReparse) back to clean state
+        chapters.filter { it.chapterId in selectedSet && (it.state == "FAILED" || forceReparse) }.forEach { ch ->
+            val keepAudio = !forceReparse && ch.state == "DONE" && storage.isPlayableAudioFile(ch.audioPath)
             database.chapterDao().updateChapterStatus(
                 chapterId = ch.chapterId,
-                state = "PENDING",
-                progress = 0,
-                audioPath = null,
-                durationMs = 0L,
+                state = if (keepAudio) "DONE" else "PENDING",
+                progress = if (keepAudio) 100 else 0,
+                audioPath = if (keepAudio) ch.audioPath else null,
+                durationMs = if (keepAudio) ch.durationMs else 0L,
                 engineType = engineType.name,
                 errorMessage = null,
             )
+            if (forceReparse) {
+                database.chapterArtifactDao().deleteArtifact(ch.chapterId)
+            }
         }
 
+        taskRunModes[taskId] = mode to forceReparse
         launchTaskJob(taskId, request.llmProfileRef.profileId, request.ttsProfileRef.profileId)
         return TaskId(taskId)
     }
@@ -210,7 +249,7 @@ class RealGenerationEngine(
         database.taskDao().observeTask(taskId.value).map { it?.toSnapshot() }
 
     override fun observeAll(): Flow<List<GenerationSnapshot>> =
-        kotlinx.coroutines.flow.flowOf(emptyList())
+        database.taskDao().observeAllTasks().map { list -> list.map { it.toSnapshot() } }
 
     override suspend fun pause(taskId: TaskId) {
         activeJobs.remove(taskId.value)?.cancel()
@@ -224,6 +263,7 @@ class RealGenerationEngine(
                 ),
             )
         }
+        resetGeneratingChaptersForBook(task.bookId)
         updateForegroundServiceState()
     }
 
@@ -269,6 +309,7 @@ class RealGenerationEngine(
 
     override suspend fun cancel(taskId: TaskId) {
         activeJobs.remove(taskId.value)?.cancel()
+        taskRunModes.remove(taskId.value)
         val task = database.taskDao().getTask(taskId.value) ?: return
         database.taskDao().upsertTask(
             task.copy(
@@ -276,18 +317,7 @@ class RealGenerationEngine(
                 updatedAt = System.currentTimeMillis(),
             ),
         )
-        val chapters = database.chapterDao().getChaptersSync(task.bookId)
-        chapters.filter { it.state == "GENERATING" }.forEach { ch ->
-            database.chapterDao().updateChapterStatus(
-                chapterId = ch.chapterId,
-                state = "PENDING",
-                progress = 0,
-                audioPath = ch.audioPath,
-                durationMs = ch.durationMs,
-                engineType = ch.engineType,
-                errorMessage = null,
-            )
-        }
+        resetGeneratingChaptersForBook(task.bookId)
         updateForegroundServiceState()
     }
 
@@ -306,15 +336,266 @@ class RealGenerationEngine(
     fun clearSensitiveMemoryOnLogout() {
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
+        taskRunModes.clear()
+        _chapterLiveProgress.value = emptyMap()
         liveSecrets.forEach { runCatching { it.close() } }
         liveSecrets.clear()
         GenerationForegroundService.stop(appContext)
     }
 
+    // -- Story Forge Transparent Workbench APIs -------------------------------
+
+    /**
+     * Loads complete transparent state for a single chapter:
+     * raw text preview (when unparsed), parsed script segments with speaker/emotion/voice,
+     * per-segment verified TTS cache audio paths, and character registry.
+     */
+    suspend fun loadChapterWorkbench(
+        ownerId: String,
+        bookId: String,
+        chapterId: String,
+    ): ChapterWorkbenchData? = withContext(Dispatchers.IO) {
+        val book = database.bookDao().getBook(bookId, ownerId) ?: return@withContext null
+        val chapter = database.chapterDao().getChapter(chapterId) ?: return@withContext null
+        val sourceFile = File(book.sourcePath)
+        val rawText = if (sourceFile.isFile) {
+            extractChapterText(sourceFile.readText(Charsets.UTF_8), chapter)
+        } else {
+            ""
+        }
+        val artifact = database.chapterArtifactDao().getArtifact(chapterId)
+        val registry = loadBookRegistry(bookId)
+        val safeNarratorVoice = VoicePool.resolveFishVoiceId(book.narratorVoiceId)
+        val narratorSpec = VoicePool.BY_VOICE_ID[safeNarratorVoice] ?: VoicePool.BY_CATEGORY[VoicePool.NARRATOR_CATEGORY]
+        val narratorLabel = book.narratorVoiceName.ifBlank { narratorSpec?.label ?: "旁白" }
+        val singleNarratorMode = book.narrationMode == NarrationMode.SINGLE_NARRATOR.name
+
+        val ttsProfile = resolveModelProfile(ownerId, "TTS", null)
+        val activeTtsModel = ttsProfile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL }
+        val cacheDir = storage.ttsCacheDir(ownerId)
+        val probeClient = FishTtsClient(
+            endpointUrl = ttsProfile.baseUrl,
+            modelName = activeTtsModel,
+            adapter = ttsProfile.adapter,
+            apiKeyProvider = { "" },
+            cacheDir = cacheDir,
+            verifier = AndroidMediaCodecDecoder,
+        )
+
+        val irFile = artifact?.irPath?.let(::File)?.takeIf { it.isFile }
+            ?: storage.chapterIrFile(ownerId, bookId, chapterId).takeIf { it.isFile }
+        val ir = irFile?.let { runCatching { ChapterIR.fromJson(it.readText(Charsets.UTF_8)) }.getOrNull() }
+
+        val segments = if (ir != null) {
+            ir.segments.mapIndexed { idx, seg ->
+                val isNarration = singleNarratorMode || seg.kind == "narration"
+                val charRec = if (!isNarration && seg.speakerId.startsWith("c")) registry.get(seg.speakerId) else null
+                val speakerName = if (isNarration) "旁白" else (charRec?.canonicalName ?: "角色 ${seg.speakerId}")
+                val voiceId = if (isNarration) {
+                    safeNarratorVoice
+                } else {
+                    VoicePool.resolveFishVoiceId(charRec?.providerVoiceId, safeNarratorVoice)
+                }
+                val voiceLabel = if (isNarration) {
+                    narratorLabel
+                } else {
+                    val spec = charRec?.voiceCategory?.let { VoicePool.BY_CATEGORY[it] } ?: VoicePool.BY_VOICE_ID[voiceId]
+                    spec?.label?.substringBefore("·")?.trim() ?: charRec?.voiceCategory ?: "默认音色"
+                }
+                val unit = RenderPlanner.buildSingleSegmentUnit(
+                    seg = seg,
+                    registry = registry,
+                    narratorVoiceId = safeNarratorVoice,
+                    singleNarratorMode = singleNarratorMode,
+                    ttsModel = activeTtsModel,
+                )
+                val cachedAudio = unit?.let { probeClient.cachedAudioFileIfValid(it)?.absolutePath }
+                WorkbenchSegmentItem(
+                    segmentId = seg.id,
+                    seqIndex = idx,
+                    kind = if (isNarration) "narration" else "dialogue",
+                    speakerId = if (isNarration) "narr" else seg.speakerId,
+                    speakerName = speakerName,
+                    voiceId = voiceId,
+                    voiceLabel = voiceLabel,
+                    emotion = seg.emotion,
+                    text = seg.renderText,
+                    cachedAudioPath = cachedAudio,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val hasPlayableChapterAudio = chapter.state == "DONE" && storage.isPlayableAudioFile(chapter.audioPath)
+        val effectiveParseStatus = when {
+            ir != null -> "DONE"
+            else -> artifact?.parseStatus ?: "PENDING"
+        }
+        val effectiveAudioStatus = when {
+            hasPlayableChapterAudio && artifact?.audioStatus != "PENDING" -> "DONE"
+            chapter.state == "FAILED" -> "FAILED"
+            else -> artifact?.audioStatus ?: if (hasPlayableChapterAudio) "DONE" else "PENDING"
+        }
+
+        ChapterWorkbenchData(
+            bookId = bookId,
+            bookTitle = book.title,
+            chapterId = chapterId,
+            chapterIndex = chapter.orderIndex,
+            chapterTitle = chapter.title,
+            rawText = rawText,
+            parseStatus = effectiveParseStatus,
+            audioStatus = effectiveAudioStatus,
+            chapterState = chapter.state,
+            chapterAudioPath = if (hasPlayableChapterAudio) chapter.audioPath else null,
+            chapterDurationMs = chapter.durationMs,
+            chapterError = chapter.errorMessage,
+            segments = segments,
+            characters = registry.listCharacters(),
+            narratorVoiceId = safeNarratorVoice,
+            narratorVoiceLabel = narratorLabel,
+            hasStaleAudio = hasPlayableChapterAudio && artifact?.audioStatus == "PENDING",
+        )
+    }
+
+    /**
+     * Inline edit for a single script segment (speaker / emotion / optional text tweak).
+     * Preserves untouched segments' TTS cache and marks chapter audio stale (`PENDING`) for re-stitching.
+     */
+    suspend fun updateSegmentAssignment(
+        ownerId: String,
+        bookId: String,
+        chapterId: String,
+        segmentId: String,
+        speakerId: String,
+        emotion: String,
+        newText: String? = null,
+    ): ChapterWorkbenchData? = withContext(Dispatchers.IO) {
+        val lock = bookLocks.computeIfAbsent(bookId) { Mutex() }
+        lock.withLock {
+            val irFile = storage.chapterIrFile(ownerId, bookId, chapterId)
+            if (!irFile.isFile) return@withLock null
+            val ir = ChapterIR.fromJson(irFile.readText(Charsets.UTF_8))
+            val normEmotion = Emotion.normalizeOrNull(emotion)?.wireName ?: "neutral"
+            val isNarr = speakerId == "narr" || speakerId == "narrator"
+            val updatedSegments = ir.segments.map { seg ->
+                if (seg.id != segmentId) seg
+                else seg.copy(
+                    kind = if (isNarr) "narration" else "dialogue",
+                    speakerId = if (isNarr) "narr" else speakerId,
+                    emotion = normEmotion,
+                    renderText = newText?.trim()?.takeIf { it.isNotEmpty() } ?: seg.renderText,
+                    origin = "manual_edit",
+                )
+            }
+            val updatedIr = ir.copy(segments = updatedSegments)
+            storage.atomicWrite(irFile) { it.write(updatedIr.toJson().toByteArray(Charsets.UTF_8)) }
+
+            val existingArtifact = database.chapterArtifactDao().getArtifact(chapterId)
+            database.chapterArtifactDao().upsertArtifact(
+                ChapterArtifactEntity(
+                    chapterId = chapterId,
+                    bookId = bookId,
+                    chapterSha256 = updatedIr.chapterSha256,
+                    irPath = irFile.absolutePath,
+                    planPath = null,
+                    checkpointsJson = existingArtifact?.checkpointsJson ?: "{}",
+                    parseStatus = "DONE",
+                    audioStatus = "PENDING",
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+        loadChapterWorkbench(ownerId, bookId, chapterId)
+    }
+
+    /**
+     * Adds a new character to a book's registry so users can assign it right from the segment editor.
+     */
+    suspend fun addBookCharacter(
+        bookId: String,
+        name: String,
+        voiceCategory: String,
+    ): CharacterRecord = withContext(Dispatchers.IO) {
+        val lock = bookLocks.computeIfAbsent(bookId) { Mutex() }
+        lock.withLock {
+            val reg = loadBookRegistry(bookId)
+            val safeCat = if (VoicePool.isValidCategory(voiceCategory) && voiceCategory != VoicePool.NARRATOR_CATEGORY) {
+                voiceCategory
+            } else {
+                VoicePool.fallbackCategory("unknown", "supporting")
+            }
+            val stableId = reg.registerNew(
+                tmpId = null,
+                name = name.trim(),
+                gender = "unknown",
+                importance = "supporting",
+                voiceCategory = safeCat,
+                chapterIndex = 0,
+            )
+            reg.bindVoice(stableId, safeCat)
+            saveBookRegistry(bookId, reg)
+            syncRolesToRoom(bookId, reg)
+            reg.get(stableId)!!
+        }
+    }
+
+    /**
+     * Synthesizes (or returns verified cached audio for) a SINGLE sentence so users can audition
+     * any line in the script immediately before rendering the entire chapter!
+     */
+    suspend fun auditionSegment(
+        ownerId: String,
+        bookId: String,
+        chapterId: String,
+        segmentId: String,
+        forceRegen: Boolean = false,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val book = database.bookDao().getBook(bookId, ownerId)
+                ?: throw IllegalStateException("作品不存在")
+            val irFile = storage.chapterIrFile(ownerId, bookId, chapterId)
+            if (!irFile.isFile) throw IllegalStateException("请先解析本章剧本后再试听")
+            val ir = ChapterIR.fromJson(irFile.readText(Charsets.UTF_8))
+            val seg = ir.segments.firstOrNull { it.id == segmentId }
+                ?: throw IllegalStateException("未找到对应台词片段")
+
+            val registry = loadBookRegistry(bookId)
+            val safeNarrator = VoicePool.resolveFishVoiceId(book.narratorVoiceId)
+            val singleNarratorMode = book.narrationMode == NarrationMode.SINGLE_NARRATOR.name
+            val ttsProfile = resolveModelProfile(ownerId, "TTS", null)
+            val activeTtsModel = ttsProfile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL }
+            val unit = RenderPlanner.buildSingleSegmentUnit(
+                seg = seg,
+                registry = registry,
+                narratorVoiceId = safeNarrator,
+                singleNarratorMode = singleNarratorMode,
+                ttsModel = activeTtsModel,
+            ) ?: throw IllegalStateException("该片段没有可朗读内容")
+
+            val cacheDir = storage.ttsCacheDir(ownerId)
+            val probeClient = FishTtsClient(
+                endpointUrl = ttsProfile.baseUrl,
+                modelName = activeTtsModel,
+                adapter = ttsProfile.adapter,
+                apiKeyProvider = { "" },
+                cacheDir = cacheDir,
+                verifier = AndroidMediaCodecDecoder,
+            )
+            if (forceRegen) {
+                probeClient.invalidateCache(unit)
+            } else {
+                probeClient.cachedAudioFileIfValid(unit)?.let { return@runCatching it }
+            }
+
+            val res = synthesizeUnitBatch(ttsProfile, listOf(unit), cacheDir).first()
+            res.audioFile
+        }
+    }
+
     /**
      * Manual character voice override (highest priority).
-     * Persists the override in [CharacterRegistry] + [RoleBindingEntity] and invalidates ONLY
-     * unfinished chapter render plans so completed chapters keep their existing audio.
      */
     suspend fun overrideRoleVoice(
         bookId: String,
@@ -327,26 +608,30 @@ class RealGenerationEngine(
         val lock = bookLocks.computeIfAbsent(bookId) { Mutex() }
         lock.withLock {
             val reg = loadBookRegistry(bookId)
+            val resolvedVid = VoicePool.resolveFishVoiceId(providerVoiceId.ifBlank { voiceCategoryOrId })
             val stableId = bindingId.substringAfter("::", "")
             if (stableId.startsWith("c")) {
                 runCatching {
-                    if (VoicePool.isValidCategory(voiceCategoryOrId) && voiceCategoryOrId != VoicePool.NARRATOR_CATEGORY) {
-                        reg.bindVoice(stableId, voiceCategoryOrId)
+                    val matchedSpec = VoicePool.BY_CATEGORY[voiceCategoryOrId] ?: VoicePool.BY_VOICE_ID[resolvedVid]
+                    if (matchedSpec != null && matchedSpec.category != VoicePool.NARRATOR_CATEGORY) {
+                        reg.bindVoice(stableId, matchedSpec.category)
                     } else {
-                        reg.bindVoice(stableId, voiceCategoryOrId, customVoiceId = providerVoiceId)
+                        reg.bindVoice(stableId, voiceCategoryOrId.ifBlank { "custom" }, customVoiceId = resolvedVid)
                     }
                     saveBookRegistry(bookId, reg)
                 }
             }
             database.roleBindingDao().updateRoleVoice(
                 bindingId = bindingId,
-                voiceId = providerVoiceId,
+                voiceId = resolvedVid,
                 voiceName = voiceName,
                 voiceMeta = voiceMeta,
             )
             database.chapterArtifactDao().invalidateUnfinishedPlans(bookId, System.currentTimeMillis())
         }
     }
+
+    // -- Task Execution -------------------------------------------------------
 
     private fun launchTaskJob(taskId: String, explicitLlmProfileId: String?, explicitTtsProfileId: String?) {
         activeJobs.remove(taskId)?.cancel()
@@ -379,35 +664,52 @@ class RealGenerationEngine(
             return
         }
 
+        val (runMode, forceReparse) = taskRunModes[taskId] ?: (GenerationRunMode.FULL to false)
         val fullBookText = sourceFile.readText(Charsets.UTF_8)
         val chapterIds = parseChapterIds(initialTask.chapterIdsJson)
         val allBookChapters = database.chapterDao().getChaptersSync(book.bookId).associateBy { it.chapterId }
         val targetChapters = chapterIds.mapNotNull { allBookChapters[it] }
         if (targetChapters.isEmpty()) {
-            failTask(initialTask, "NO_CHAPTERS", "没有可生成的章节")
+            failTask(initialTask, "NO_CHAPTERS", "没有可处理的章节")
             return
         }
 
         val llmProfile = resolveModelProfile(initialTask.ownerId, "LLM", explicitLlmProfileId)
         val ttsProfile = resolveModelProfile(initialTask.ownerId, "TTS", explicitTtsProfileId)
         val singleNarratorMode = book.narrationMode == NarrationMode.SINGLE_NARRATOR.name
+        val artifactsByChapter = database.chapterArtifactDao().getArtifactsForBook(book.bookId).associateBy { it.chapterId }
+
+        val initialCompleted = when (runMode) {
+            GenerationRunMode.PARSE_ONLY -> if (forceReparse) 0 else targetChapters.count {
+                artifactsByChapter[it.chapterId]?.parseStatus == "DONE"
+            }
+            else -> targetChapters.count {
+                it.state == "DONE" && storage.isPlayableAudioFile(it.audioPath) && !forceReparse
+            }
+        }
 
         markTaskState(
             taskId = taskId,
             state = TaskState.RUNNING,
-            stage = GenerationStage.ANALYZE_TEXT,
+            stage = if (runMode == GenerationRunMode.RENDER_ONLY) GenerationStage.SYNTHESIZE_AUDIO else GenerationStage.ANALYZE_TEXT,
             currentChapterId = targetChapters.first().chapterId,
-            completedCount = targetChapters.count { it.state == "DONE" && storage.isPlayableAudioFile(it.audioPath) },
+            completedCount = initialCompleted,
             totalCount = targetChapters.size,
         )
 
-        val pendingChapters = targetChapters.filterNot { it.state == "DONE" && storage.isPlayableAudioFile(it.audioPath) }
+        val pendingChapters = when (runMode) {
+            GenerationRunMode.PARSE_ONLY -> targetChapters.filter {
+                forceReparse || artifactsByChapter[it.chapterId]?.parseStatus != "DONE"
+            }
+            else -> targetChapters.filterNot {
+                !forceReparse && it.state == "DONE" && storage.isPlayableAudioFile(it.audioPath)
+            }
+        }
         if (pendingChapters.isEmpty()) {
             markTaskCompleted(taskId, targetChapters.size)
             return
         }
 
-        // Pipeline overlap: compile chapter i+1 while synthesizing & stitching chapter i!
         val bookMutex = bookLocks.computeIfAbsent(book.bookId) { Mutex() }
         val synthJobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
         var failedChapters = 0
@@ -422,7 +724,8 @@ class RealGenerationEngine(
                     }
 
                     val chapterText = extractChapterText(fullBookText, chapter)
-                    updateChapterProgress(chapter, "GENERATING", 10, null)
+                    updateChapterProgress(chapter, "GENERATING", 5, null)
+                    setChapterLive(chapter.chapterId, "正在准备剧本分析…", 0, 1, 5, isCompiling = true)
                     updateTaskProgress(
                         taskId = taskId,
                         bookTitle = book.title,
@@ -430,9 +733,10 @@ class RealGenerationEngine(
                         currentChapterId = chapter.chapterId,
                         totalCount = targetChapters.size,
                         allTargetIds = chapterIds,
+                        runMode = runMode,
                     )
 
-                    // Stage 1 + 2: Compile ChapterIR sequentially per book so character registry commits stay ordered
+                    // Stage 1 + 2: Compile or reuse ChapterIR sequentially per book
                     val ir: ChapterIR = try {
                         bookMutex.withLock {
                             compileOrLoadChapterIr(
@@ -440,34 +744,67 @@ class RealGenerationEngine(
                                 chapter = chapter,
                                 chapterText = chapterText,
                                 singleNarratorMode = singleNarratorMode,
+                                forceReparse = forceReparse,
                                 llmProfile = llmProfile,
                                 taskId = taskId,
                                 totalChapters = targetChapters.size,
                                 allTargetIds = chapterIds,
+                                runMode = runMode,
                             )
                         }
                     } catch (e: QuotaBlockedException) {
+                        resetChapterOnInterrupt(chapter, e.message)
                         markTaskWaitingQuota(taskId, e)
                         throw CancellationException("Waiting quota")
                     } catch (e: EntitlementBlockedException) {
+                        resetChapterOnInterrupt(chapter, e.message)
                         markTaskWaitingEntitlement(taskId, e.message ?: "当前订阅不支持该模式")
                         throw CancellationException("Waiting entitlement")
                     } catch (e: ServiceBlockedException) {
-                        markTaskPausedWithError(taskId, e.errorCode, e.message ?: "服务暂不可用")
+                        resetChapterOnInterrupt(chapter, e.message)
+                        markTaskPausedWithError(taskId, e.errorCode, e.message ?: "文本分析服务暂不可用")
                         throw CancellationException("Service blocked")
                     } catch (e: NetworkBlockedException) {
-                        markTaskWaitingNetwork(taskId, e.message ?: "网络连接中断，恢复后可继续生成")
+                        resetChapterOnInterrupt(chapter, e.message)
+                        markTaskWaitingNetwork(taskId, e.message ?: "网络连接中断，恢复后可继续")
                         throw CancellationException("Waiting network")
                     } catch (e: CancellationException) {
+                        resetChapterOnInterrupt(chapter, null)
                         throw e
                     } catch (e: Throwable) {
                         failedChapters++
-                        lastErrorMsg = e.message ?: "章节剧本编译失败"
+                        lastErrorMsg = e.message ?: "章节剧本解析失败"
+                        clearChapterLive(chapter.chapterId)
                         updateChapterProgress(chapter, "FAILED", 0, lastErrorMsg)
                         continue
                     }
 
-                    // Stage 3 + 4: Synthesize TTS & Stitch MP3 concurrently with next chapter's LLM compilation!
+                    if (runMode == GenerationRunMode.PARSE_ONLY) {
+                        // Parse-only finishes here so user can review/edit script and audition lines!
+                        val keepAudio = chapter.state == "DONE" && storage.isPlayableAudioFile(chapter.audioPath)
+                        clearChapterLive(chapter.chapterId)
+                        database.chapterDao().updateChapterStatus(
+                            chapterId = chapter.chapterId,
+                            state = if (keepAudio) "DONE" else "PENDING",
+                            progress = if (keepAudio) 100 else 0,
+                            audioPath = if (keepAudio) chapter.audioPath else null,
+                            durationMs = if (keepAudio) chapter.durationMs else 0L,
+                            engineType = engineType.name,
+                            errorMessage = null,
+                        )
+                        updateTaskProgress(
+                            taskId = taskId,
+                            bookTitle = book.title,
+                            stage = GenerationStage.ASSIGN_ROLES,
+                            currentChapterId = chapter.chapterId,
+                            totalCount = targetChapters.size,
+                            allTargetIds = chapterIds,
+                            runMode = runMode,
+                        )
+                        continue
+                    }
+
+                    // Stage 3 + 4: Synthesize TTS & Stitch MP3 (overlaps next chapter's LLM compile!)
                     val synthDeferred = async(Dispatchers.IO) {
                         try {
                             synthesizeAndStitchChapter(
@@ -479,29 +816,35 @@ class RealGenerationEngine(
                                 taskId = taskId,
                                 totalChapters = targetChapters.size,
                                 allTargetIds = chapterIds,
+                                runMode = runMode,
                             )
                         } catch (e: QuotaBlockedException) {
+                            resetChapterOnInterrupt(chapter, e.message)
                             markTaskWaitingQuota(taskId, e)
                             throw CancellationException("Waiting quota")
                         } catch (e: EntitlementBlockedException) {
+                            resetChapterOnInterrupt(chapter, e.message)
                             markTaskWaitingEntitlement(taskId, e.message ?: "当前订阅不支持该模式")
                             throw CancellationException("Waiting entitlement")
                         } catch (e: ServiceBlockedException) {
-                            markTaskPausedWithError(taskId, e.errorCode, e.message ?: "语音服务暂不可用")
+                            resetChapterOnInterrupt(chapter, e.message)
+                            markTaskPausedWithError(taskId, e.errorCode, e.message ?: "语音合成服务暂不可用")
                             throw CancellationException("Service blocked")
                         } catch (e: NetworkBlockedException) {
-                            markTaskWaitingNetwork(taskId, e.message ?: "网络连接中断，恢复后可继续生成")
+                            resetChapterOnInterrupt(chapter, e.message)
+                            markTaskWaitingNetwork(taskId, e.message ?: "网络连接中断，恢复后可继续")
                             throw CancellationException("Waiting network")
                         } catch (e: CancellationException) {
+                            resetChapterOnInterrupt(chapter, null)
                             throw e
                         } catch (e: Throwable) {
                             failedChapters++
                             lastErrorMsg = e.message ?: "章节语音合成失败"
+                            clearChapterLive(chapter.chapterId)
                             updateChapterProgress(chapter, "FAILED", 0, lastErrorMsg)
                         }
                     }
                     synthJobs += synthDeferred
-                    // Keep at most 2 chapters in TTS pipeline simultaneously so memory & disk stay bounded
                     if (synthJobs.size >= 2) {
                         synthJobs.removeAt(0).await()
                     }
@@ -509,6 +852,9 @@ class RealGenerationEngine(
                 synthJobs.awaitAll()
             }
         } catch (_: CancellationException) {
+            withContext(NonCancellable) {
+                resetGeneratingChaptersForBook(book.bookId)
+            }
             return
         }
 
@@ -518,7 +864,11 @@ class RealGenerationEngine(
         }
 
         val refreshedChapters = database.chapterDao().getChaptersSync(book.bookId).filter { it.chapterId in chapterIds.toSet() }
-        val doneCount = refreshedChapters.count { it.state == "DONE" && storage.isPlayableAudioFile(it.audioPath) }
+        val refreshedArtifacts = database.chapterArtifactDao().getArtifactsForBook(book.bookId).associateBy { it.chapterId }
+        val doneCount = when (runMode) {
+            GenerationRunMode.PARSE_ONLY -> refreshedChapters.count { refreshedArtifacts[it.chapterId]?.parseStatus == "DONE" }
+            else -> refreshedChapters.count { it.state == "DONE" && storage.isPlayableAudioFile(it.audioPath) }
+        }
         val failCount = refreshedChapters.count { it.state == "FAILED" }
         if (failCount > 0) {
             database.taskDao().upsertTask(
@@ -527,7 +877,7 @@ class RealGenerationEngine(
                     completedChapters = doneCount,
                     progressFraction = doneCount.toFloat() / targetChapters.size.coerceAtLeast(1),
                     errorCode = "CHAPTER_FAILED",
-                    errorMessage = lastErrorMsg ?: "$failCount 个章节生成失败，可单独重试",
+                    errorMessage = lastErrorMsg ?: "$failCount 个章节处理失败，可点击单独重试",
                     updatedAt = System.currentTimeMillis(),
                 ),
             )
@@ -541,27 +891,29 @@ class RealGenerationEngine(
         chapter: ChapterEntity,
         chapterText: String,
         singleNarratorMode: Boolean,
+        forceReparse: Boolean,
         llmProfile: ResolvedProfile,
         taskId: String,
         totalChapters: Int,
         allTargetIds: List<String>,
+        runMode: GenerationRunMode,
     ): ChapterIR {
         val chapterSha = SourceIngest.sha256Hex(chapterText.toByteArray(Charsets.UTF_8))
         val irFile = storage.chapterIrFile(book.ownerId, book.bookId, chapter.chapterId)
         val existingArtifact = database.chapterArtifactDao().getArtifact(chapter.chapterId)
 
-        // Reuse already-compiled verified ChapterIR if source text unchanged
-        if (existingArtifact?.parseStatus == "DONE" && existingArtifact.chapterSha256 == chapterSha && irFile.isFile) {
+        if (!forceReparse && existingArtifact?.parseStatus == "DONE" && existingArtifact.chapterSha256 == chapterSha && irFile.isFile) {
             runCatching {
-                return ChapterIR.fromJson(irFile.readText(Charsets.UTF_8))
+                val cachedIr = ChapterIR.fromJson(irFile.readText(Charsets.UTF_8))
+                setChapterLive(chapter.chapterId, "复用已解析剧本（${cachedIr.segments.size} 句）", 1, 1, 45, isCompiling = false)
+                return cachedIr
             }
         }
 
-        // Single-narrator mode skips LLM entirely (zero LLM tokens / quota!)
         if (singleNarratorMode) {
-            val segments = sondy.fasite.bluebridge.coreengine.Segmenter.segmentChapter(chapterText)
+            val segments = Segmenter.segmentChapter(chapterText)
             val irSegments = segments.map { seg ->
-                sondy.fasite.bluebridge.coreengine.SegmentIR(
+                SegmentIR(
                     id = seg.id,
                     kind = "narration",
                     speakerId = "narr",
@@ -575,7 +927,7 @@ class RealGenerationEngine(
                     origin = "default",
                 )
             }
-            val cpLen = sondy.fasite.bluebridge.coreengine.CharMap.cpLen(chapterText)
+            val cpLen = CharMap.cpLen(chapterText)
             val ir = ChapterIR(
                 bookId = book.bookId,
                 chapterIndex = chapter.orderIndex - 1,
@@ -583,7 +935,7 @@ class RealGenerationEngine(
                 chapterSha256 = chapterSha,
                 textCpLen = cpLen,
                 segments = irSegments,
-                coverage = sondy.fasite.bluebridge.coreengine.IrCoverage(cpLen, cpLen, 0, 0, true),
+                coverage = IrCoverage(cpLen, cpLen, 0, 0, true),
                 model = "single-narrator-local",
             )
             storage.atomicWrite(irFile) { it.write(ir.toJson().toByteArray(Charsets.UTF_8)) }
@@ -604,7 +956,7 @@ class RealGenerationEngine(
         }
 
         val registry = loadBookRegistry(book.bookId)
-        val checkpoints = loadCheckpoints(existingArtifact)
+        val checkpoints = if (forceReparse) emptyMap() else loadCheckpoints(existingArtifact)
         val llmClient = createLlmClient(llmProfile, chapterText.length)
         val compiler = ChapterCompiler(
             llmClient = llmClient,
@@ -638,6 +990,14 @@ class RealGenerationEngine(
                     ),
                 )
                 val pct = 10 + ((doneChunks.toFloat() / totalChunks.coerceAtLeast(1)) * 35f).toInt()
+                setChapterLive(
+                    chapter.chapterId,
+                    "正在分配角色台词（$doneChunks/$totalChunks 段）",
+                    doneChunks,
+                    totalChunks,
+                    pct.coerceIn(10, 45),
+                    isCompiling = true,
+                )
                 updateChapterProgress(chapter, "GENERATING", pct.coerceIn(10, 45), null)
                 updateTaskProgress(
                     taskId = taskId,
@@ -646,6 +1006,7 @@ class RealGenerationEngine(
                     currentChapterId = chapter.chapterId,
                     totalCount = totalChapters,
                     allTargetIds = allTargetIds,
+                    runMode = runMode,
                 )
             },
         )
@@ -678,9 +1039,10 @@ class RealGenerationEngine(
         taskId: String,
         totalChapters: Int,
         allTargetIds: List<String>,
+        runMode: GenerationRunMode,
     ) {
         val registry = loadBookRegistry(book.bookId)
-        val narratorVoice = book.narratorVoiceId.ifBlank { VoicePool.NARRATOR_VOICE_ID }
+        val narratorVoice = VoicePool.resolveFishVoiceId(book.narratorVoiceId)
         val activeTtsModel = ttsProfile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL }
         val plan = RenderPlanner.buildPlan(
             ir = ir,
@@ -697,6 +1059,21 @@ class RealGenerationEngine(
             throw IOException("章节不含可朗读文本")
         }
 
+        val existingArtifact0 = database.chapterArtifactDao().getArtifact(chapter.chapterId)
+        database.chapterArtifactDao().upsertArtifact(
+            ChapterArtifactEntity(
+                chapterId = chapter.chapterId,
+                bookId = book.bookId,
+                chapterSha256 = ir.chapterSha256,
+                irPath = existingArtifact0?.irPath ?: storage.chapterIrFile(book.ownerId, book.bookId, chapter.chapterId).absolutePath,
+                planPath = planFile.absolutePath,
+                checkpointsJson = existingArtifact0?.checkpointsJson ?: "{}",
+                parseStatus = "DONE",
+                audioStatus = "SYNTHESIZING",
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+
         updateTaskProgress(
             taskId = taskId,
             bookTitle = book.title,
@@ -704,29 +1081,95 @@ class RealGenerationEngine(
             currentChapterId = chapter.chapterId,
             totalCount = totalChapters,
             allTargetIds = allTargetIds,
+            runMode = runMode,
         )
 
         val cacheDir = storage.ttsCacheDir(book.ownerId)
-        val results = arrayOfNulls<TtsSynthResult>(plan.units.size)
-        var completedUnits = 0
-        val progressLock = Mutex()
+        val totalUnits = plan.units.size
+        val results = arrayOfNulls<TtsSynthResult>(totalUnits)
+        val completedCounter = AtomicInteger(0)
 
-        coroutineScope {
-            val jobs = plan.units.mapIndexed { idx, unit ->
-                async(Dispatchers.IO) {
-                    val res = synthesizeSingleUnit(ttsProfile, unit, cacheDir)
-                    results[idx] = res
-                    progressLock.withLock {
-                        completedUnits++
-                        val pct = 45 + ((completedUnits.toFloat() / plan.units.size.coerceAtLeast(1)) * 45f).toInt()
-                        updateChapterProgress(chapter, "GENERATING", pct.coerceIn(45, 90), null)
-                    }
-                }
+        // 1. Resolve all verified cache hits first (zero Cloud calls, zero network!)
+        val probeClient = FishTtsClient(
+            endpointUrl = ttsProfile.baseUrl,
+            modelName = activeTtsModel,
+            adapter = ttsProfile.adapter,
+            apiKeyProvider = { "" },
+            cacheDir = cacheDir,
+            verifier = AndroidMediaCodecDecoder,
+        )
+        val uncachedIndices = mutableListOf<Int>()
+        for (idx in plan.units.indices) {
+            val unit = plan.units[idx]
+            val cachedFile = probeClient.cachedAudioFileIfValid(unit)
+            if (cachedFile != null) {
+                results[idx] = TtsSynthResult(
+                    audioFile = cachedFile,
+                    cacheKey = unit.cacheKey,
+                    audioSha256 = "",
+                    bytes = cachedFile.length(),
+                    utf8BytesSent = 0,
+                    fromCache = true,
+                    attempts = 0,
+                    latencyMs = 0L,
+                    modelUsed = activeTtsModel,
+                )
+                completedCounter.incrementAndGet()
+            } else {
+                uncachedIndices += idx
             }
-            jobs.awaitAll()
+        }
+
+        val initialDone = completedCounter.get()
+        val initialPct = 45 + ((initialDone.toFloat() / totalUnits.coerceAtLeast(1)) * 45f).toInt()
+        setChapterLive(
+            chapter.chapterId,
+            "正在合成语音（$initialDone/$totalUnits 句）",
+            initialDone,
+            totalUnits,
+            initialPct.coerceIn(45, 90),
+            isSynthesizing = true,
+        )
+        updateChapterProgress(chapter, "GENERATING", initialPct.coerceIn(45, 90), null)
+
+        // 2. Synthesize uncached units in batches of up to 24 (1 Cloud lease per batch!)
+        val batchChunks = uncachedIndices.chunked(24)
+        for (batchIdxList in batchChunks) {
+            val batchUnits = batchIdxList.map { plan.units[it] }
+            val batchResults = synthesizeUnitBatch(
+                profile = ttsProfile,
+                units = batchUnits,
+                cacheDir = cacheDir,
+                onUnitDone = {
+                    val done = completedCounter.incrementAndGet()
+                    val pct = 45 + ((done.toFloat() / totalUnits.coerceAtLeast(1)) * 45f).toInt()
+                    setChapterLive(
+                        chapter.chapterId,
+                        "正在合成语音（$done/$totalUnits 句）",
+                        done,
+                        totalUnits,
+                        pct.coerceIn(45, 90),
+                        isSynthesizing = true,
+                    )
+                    updateChapterProgress(chapter, "GENERATING", pct.coerceIn(45, 90), null)
+                    updateTaskProgress(
+                        taskId = taskId,
+                        bookTitle = book.title,
+                        stage = GenerationStage.SYNTHESIZE_AUDIO,
+                        currentChapterId = chapter.chapterId,
+                        totalCount = totalChapters,
+                        allTargetIds = allTargetIds,
+                        runMode = runMode,
+                    )
+                },
+            )
+            batchIdxList.forEachIndexed { offset, originalIdx ->
+                results[originalIdx] = batchResults[offset]
+            }
         }
 
         // Stage 4: Merge chapter units into single 44.1k mono 128k MP3
+        setChapterLive(chapter.chapterId, "正在拼接章节成品音频…", totalUnits, totalUnits, 93, isMerging = true)
         updateTaskProgress(
             taskId = taskId,
             bookTitle = book.title,
@@ -734,8 +1177,9 @@ class RealGenerationEngine(
             currentChapterId = chapter.chapterId,
             totalCount = totalChapters,
             allTargetIds = allTargetIds,
+            runMode = runMode,
         )
-        updateChapterProgress(chapter, "GENERATING", 92, null)
+        updateChapterProgress(chapter, "GENERATING", 93, null)
 
         val unitFiles = results.map { it!!.audioFile }
         val pauses = plan.units.map { it.pauseAfterMs }
@@ -751,6 +1195,7 @@ class RealGenerationEngine(
         )
 
         // Atomic commit: chapter is immediately playable in Media3!
+        clearChapterLive(chapter.chapterId)
         database.chapterDao().updateChapterStatus(
             chapterId = chapter.chapterId,
             state = "DONE",
@@ -781,6 +1226,7 @@ class RealGenerationEngine(
             currentChapterId = chapter.chapterId,
             totalCount = totalChapters,
             allTargetIds = allTargetIds,
+            runMode = runMode,
         )
     }
 
@@ -819,7 +1265,6 @@ class RealGenerationEngine(
 
     private fun createLlmClient(profile: ResolvedProfile, approxChars: Int): LlmAnnotationClient {
         if (!profile.isBuiltin) {
-            // Custom LLM: direct call using Android Keystore secret; NEVER touches Sondy Cloud or built-in quota
             return object : LlmAnnotationClient {
                 override suspend fun chat(
                     systemPrompt: String,
@@ -839,15 +1284,14 @@ class RealGenerationEngine(
                     try {
                         direct.chat(systemPrompt, userPrompt, maxTokens, temperature)
                     } catch (e: LlmPermanentException) {
-                        throw IOException("自定义模型调用失败（HTTP ${e.httpStatus}）", e)
+                        throw ServiceBlockedException("CUSTOM_LLM_HTTP_${e.httpStatus}", "自定义文本模型失败（HTTP ${e.httpStatus}）")
                     } catch (e: IOException) {
-                        throw NetworkBlockedException("自定义模型连接失败，请检查网络或接口配置")
+                        throw NetworkBlockedException("无法连接自定义文本模型（${shortNetworkReason(e)}）")
                     }
                 }
             }
         }
 
-        // Built-in LLM: lease encrypted key from Sondy Cloud -> direct HTTPS call -> settle/release -> wipe key
         return object : LlmAnnotationClient {
             override suspend fun chat(
                 systemPrompt: String,
@@ -857,7 +1301,8 @@ class RealGenerationEngine(
             ): LlmChatResponse = llmGate.withPermit {
                 val api = apiClientProvider()
                 val keyPair = LeaseCryptoClient.generateEphemeralRsaKeyPair()
-                val estimatedUnits = ((systemPrompt.length + userPrompt.length) / 2 + 1200).coerceIn(200, 120_000)
+                // Accurate estimate: ~0.7 tokens per Chinese char + ~400 output overhead
+                val estimatedUnits = (((systemPrompt.length + userPrompt.length) * 7) / 10 + 400).coerceIn(250, 16_000)
                 val leaseRes = api.requestGenerationLease(
                     LeaseRequestDto(
                         providerKind = "llm",
@@ -867,7 +1312,7 @@ class RealGenerationEngine(
                         clientVersion = BuildConfig.VERSION_NAME,
                     ),
                 )
-                val lease = unwrapLeaseResult(leaseRes)
+                val lease = unwrapLeaseResult(leaseRes, stageName = "文本分析")
                 val secret = LeaseCryptoClient.decryptLeaseEnvelope(
                     privateKeyPair = keyPair,
                     wrappedKeyBase64Url = lease.encryptedEnvelope.wrappedKey,
@@ -885,56 +1330,69 @@ class RealGenerationEngine(
                         sendDeepSeekThinkingDisable = lease.provider == "deepseek" || lease.model.contains("deepseek", ignoreCase = true),
                     )
                     val response = direct.chat(systemPrompt, userPrompt, maxTokens, temperature)
-                    val settle = api.settleGenerationLease(
-                        leaseId = lease.leaseId,
-                        request = LeaseSettleRequestDto(
-                            status = "success",
-                            durationMs = response.latencyMs.toInt().coerceAtLeast(0),
-                            providerRequestId = response.requestId.ifBlank { null },
-                            usage = LeaseUsageReportDto(
-                                inputTokens = response.usage.inputTokens,
-                                cachedInputTokens = response.usage.cachedInputTokens,
-                                outputTokens = response.usage.outputTokens,
-                                requestCount = response.attempts,
+                    withContext(NonCancellable) {
+                        val settle = api.settleGenerationLease(
+                            leaseId = lease.leaseId,
+                            request = LeaseSettleRequestDto(
+                                status = "success",
+                                durationMs = response.latencyMs.toInt().coerceAtLeast(0),
+                                providerRequestId = response.requestId.ifBlank { null },
+                                usage = LeaseUsageReportDto(
+                                    inputTokens = response.usage.inputTokens,
+                                    cachedInputTokens = response.usage.cachedInputTokens,
+                                    outputTokens = response.usage.outputTokens,
+                                    requestCount = response.attempts,
+                                ),
                             ),
-                        ),
-                    )
-                    if (settle is ApiResult.Success) {
-                        settle.data.quota?.let(onQuotaUpdated)
+                        )
+                        if (settle is ApiResult.Success) {
+                            settle.data.quota?.let(onQuotaUpdated)
+                        }
                     }
                     response
                 } catch (e: CancellationException) {
-                    runCatching { api.releaseGenerationLease(lease.leaseId, "USER_CANCELLED") }
+                    withContext(NonCancellable) {
+                        runCatching { api.releaseGenerationLease(lease.leaseId, "USER_CANCELLED") }
+                    }
                     throw e
                 } catch (e: LlmRateLimitedException) {
-                    runCatching {
-                        api.settleGenerationLease(
-                            lease.leaseId,
-                            LeaseSettleRequestDto(
-                                status = "rate_limited",
-                                durationMs = (System.currentTimeMillis() - started).toInt(),
-                                errorCode = "PROVIDER_RATE_LIMITED",
-                                usage = LeaseUsageReportDto(inputTokens = 0, outputTokens = 0),
-                            ),
-                        )
+                    withContext(NonCancellable) {
+                        runCatching {
+                            api.settleGenerationLease(
+                                lease.leaseId,
+                                LeaseSettleRequestDto(
+                                    status = "rate_limited",
+                                    durationMs = (System.currentTimeMillis() - started).toInt(),
+                                    errorCode = "PROVIDER_RATE_LIMITED",
+                                    usage = LeaseUsageReportDto(inputTokens = 0, outputTokens = 0),
+                                ),
+                            )
+                        }
                     }
-                    throw NetworkBlockedException("模型服务繁忙，请稍后继续生成")
+                    throw NetworkBlockedException("DeepSeek 服务繁忙限流（HTTP ${e.httpStatus}），请稍后继续")
                 } catch (e: LlmPermanentException) {
-                    runCatching {
-                        api.settleGenerationLease(
-                            lease.leaseId,
-                            LeaseSettleRequestDto(
-                                status = "failed",
-                                durationMs = (System.currentTimeMillis() - started).toInt(),
-                                errorCode = "HTTP_${e.httpStatus}",
-                                usage = LeaseUsageReportDto(inputTokens = 0, outputTokens = 0),
-                            ),
-                        )
+                    withContext(NonCancellable) {
+                        runCatching {
+                            api.settleGenerationLease(
+                                lease.leaseId,
+                                LeaseSettleRequestDto(
+                                    status = "failed",
+                                    durationMs = (System.currentTimeMillis() - started).toInt(),
+                                    errorCode = "HTTP_${e.httpStatus}",
+                                    usage = LeaseUsageReportDto(inputTokens = 0, outputTokens = 0),
+                                ),
+                            )
+                        }
                     }
-                    throw ServiceBlockedException("PROVIDER_ERROR", "内置文本分析服务异常，请稍后重试")
+                    throw ServiceBlockedException(
+                        "LLM_HTTP_${e.httpStatus}",
+                        "文本分析失败（HTTP ${e.httpStatus}）：${e.message?.take(80) ?: "请检查模型配置"}",
+                    )
                 } catch (e: IOException) {
-                    runCatching { api.releaseGenerationLease(lease.leaseId, "NETWORK_ERROR") }
-                    throw NetworkBlockedException("网络连接不稳定，请恢复网络后继续生成")
+                    withContext(NonCancellable) {
+                        runCatching { api.releaseGenerationLease(lease.leaseId, "NETWORK_ERROR") }
+                    }
+                    throw NetworkBlockedException("无法连接 DeepSeek 服务（${shortNetworkReason(e)}），请恢复网络后继续")
                 } finally {
                     secret.close()
                     liveSecrets -= secret
@@ -943,28 +1401,18 @@ class RealGenerationEngine(
         }
     }
 
-    private suspend fun synthesizeSingleUnit(
+    /**
+     * Synthesizes a batch of uncached [RenderUnit]s using a SINGLE Cloud TTS lease (for built-in mode)
+     * or the local Android Keystore key (for custom mode), bounded by [ttsGate] (4 concurrent).
+     * Always settles or releases inside [NonCancellable] so zero leases leak on error/cancellation!
+     */
+    private suspend fun synthesizeUnitBatch(
         profile: ResolvedProfile,
-        unit: RenderUnit,
+        units: List<RenderUnit>,
         cacheDir: File,
-    ): TtsSynthResult = ttsGate.withPermit {
-        // Fast path: check verified disk cache BEFORE requesting any Cloud lease!
-        val probeClient = FishTtsClient(
-            endpointUrl = profile.baseUrl,
-            modelName = profile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL },
-            adapter = profile.adapter,
-            apiKeyProvider = { "" },
-            cacheDir = cacheDir,
-            verifier = AndroidMediaCodecDecoder,
-        )
-        val cachedFile = File(File(cacheDir, unit.cacheKey.take(2)), "${unit.cacheKey}.mp3")
-        val cachedMeta = File(File(cacheDir, unit.cacheKey.take(2)), "${unit.cacheKey}.json")
-        if (cachedFile.isFile && cachedMeta.isFile) {
-            runCatching {
-                val res = probeClient.synthesize(unit)
-                if (res.fromCache) return@withPermit res
-            }
-        }
+        onUnitDone: suspend () -> Unit = {},
+    ): List<TtsSynthResult> {
+        if (units.isEmpty()) return emptyList()
 
         if (!profile.isBuiltin) {
             val key = modelKeyStore.readApiKey(profile.profileId)
@@ -978,29 +1426,43 @@ class RealGenerationEngine(
                 cacheDir = cacheDir,
                 verifier = AndroidMediaCodecDecoder,
             )
-            return@withPermit try {
-                customClient.synthesize(unit)
-            } catch (e: TtsPermanentException) {
-                throw IOException("自定义语音服务失败（HTTP ${e.httpStatus}）", e)
-            } catch (e: IOException) {
-                throw NetworkBlockedException("自定义语音服务连接失败，请检查网络或配置")
+            return coroutineScope {
+                units.map { unit ->
+                    async(Dispatchers.IO) {
+                        ttsGate.withPermit {
+                            try {
+                                val r = customClient.synthesize(unit)
+                                onUnitDone()
+                                r
+                            } catch (e: TtsPermanentException) {
+                                throw ServiceBlockedException(
+                                    "CUSTOM_TTS_HTTP_${e.httpStatus}",
+                                    "自定义语音合成失败（HTTP ${e.httpStatus}）：${e.message?.take(80) ?: ""}",
+                                )
+                            } catch (e: IOException) {
+                                throw NetworkBlockedException("无法连接自定义语音服务（${shortNetworkReason(e)}）")
+                            }
+                        }
+                    }
+                }.awaitAll()
             }
         }
 
-        // Built-in Fish Audio TTS: request lease -> decrypt in RAM -> direct Fish HTTPS -> settle (0 cost) -> wipe key
+        // Built-in Fish Audio TTS: 1 Cloud lease for the entire batch!
         val api = apiClientProvider()
         val keyPair = LeaseCryptoClient.generateEphemeralRsaKeyPair()
-        val estimatedUnits = unit.utf8Bytes.coerceAtLeast(1)
+        val totalEstimatedBytes = units.sumOf { it.utf8Bytes }.coerceIn(10, 60_000)
+        val totalEstimatedChars = units.sumOf { it.text.length }.coerceAtLeast(1)
         val leaseRes = api.requestGenerationLease(
             LeaseRequestDto(
                 providerKind = "tts",
-                estimatedUnits = estimatedUnits,
-                estimatedChars = unit.text.length,
+                estimatedUnits = totalEstimatedBytes,
+                estimatedChars = totalEstimatedChars,
                 clientPublicKeySpkiBase64 = keyPair.spkiBase64Url,
                 clientVersion = BuildConfig.VERSION_NAME,
             ),
         )
-        val lease = unwrapLeaseResult(leaseRes)
+        val lease = unwrapLeaseResult(leaseRes, stageName = "语音合成")
         val secret = LeaseCryptoClient.decryptLeaseEnvelope(
             privateKeyPair = keyPair,
             wrappedKeyBase64Url = lease.encryptedEnvelope.wrappedKey,
@@ -1009,105 +1471,299 @@ class RealGenerationEngine(
             aad = lease.encryptedEnvelope.aad,
         )
         liveSecrets += secret
+
         val started = System.currentTimeMillis()
+        val sentBytes = AtomicInteger(0)
+        val sentChars = AtomicInteger(0)
+        val reqCount = AtomicInteger(0)
+        val okCount = AtomicInteger(0)
+        val totalLatency = AtomicLong(0L)
+
         try {
+            val primaryModel = lease.model.ifBlank { FishTtsClient.DEFAULT_MODEL }
+            val fallbackModel = if (primaryModel == FishTtsClient.DEFAULT_MODEL) {
+                FishTtsClient.FALLBACK_MODEL
+            } else {
+                FishTtsClient.DEFAULT_MODEL
+            }
             val directTts = FishTtsClient(
                 endpointUrl = lease.baseUrl,
-                modelName = lease.model.ifBlank { FishTtsClient.DEFAULT_MODEL },
-                fallbackModel = FishTtsClient.FALLBACK_MODEL,
+                modelName = primaryModel,
+                fallbackModel = fallbackModel,
                 adapter = "fish",
                 apiKeyProvider = { secret.asStringOrThrow() },
                 cacheDir = cacheDir,
                 verifier = AndroidMediaCodecDecoder,
             )
-            val result = directTts.synthesize(unit)
-            if (result.fromCache) {
-                runCatching { api.releaseGenerationLease(lease.leaseId, "CACHE_HIT") }
-            } else {
-                val settle = api.settleGenerationLease(
-                    leaseId = lease.leaseId,
-                    request = LeaseSettleRequestDto(
-                        status = "success",
-                        durationMs = result.latencyMs.toInt().coerceAtLeast(0),
-                        usage = LeaseUsageReportDto(
-                            ttsUtf8Bytes = result.utf8BytesSent,
-                            ttsChars = unit.text.length,
-                            requestCount = result.attempts,
+
+            val results = coroutineScope {
+                units.map { unit ->
+                    async(Dispatchers.IO) {
+                        ttsGate.withPermit {
+                            val r = directTts.synthesize(unit)
+                            if (!r.fromCache) {
+                                sentBytes.addAndGet(r.utf8BytesSent)
+                                sentChars.addAndGet(unit.text.length)
+                                reqCount.addAndGet(r.attempts.coerceAtLeast(1))
+                                totalLatency.addAndGet(r.latencyMs)
+                                okCount.incrementAndGet()
+                            }
+                            onUnitDone()
+                            r
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            withContext(NonCancellable) {
+                if (okCount.get() == 0) {
+                    runCatching { api.releaseGenerationLease(lease.leaseId, "CACHE_HIT") }
+                } else {
+                    val settle = api.settleGenerationLease(
+                        leaseId = lease.leaseId,
+                        request = LeaseSettleRequestDto(
+                            status = "success",
+                            durationMs = (System.currentTimeMillis() - started).toInt().coerceAtLeast(0),
+                            usage = LeaseUsageReportDto(
+                                ttsUtf8Bytes = sentBytes.get(),
+                                ttsChars = sentChars.get(),
+                                requestCount = reqCount.get().coerceAtLeast(1),
+                            ),
                         ),
-                    ),
-                )
-                if (settle is ApiResult.Success) {
-                    settle.data.quota?.let(onQuotaUpdated)
+                    )
+                    if (settle is ApiResult.Success) {
+                        settle.data.quota?.let(onQuotaUpdated)
+                    }
                 }
             }
-            result
+            return results
         } catch (e: CancellationException) {
-            runCatching { api.releaseGenerationLease(lease.leaseId, "USER_CANCELLED") }
+            withContext(NonCancellable) {
+                if (okCount.get() > 0) {
+                    runCatching {
+                        val settle = api.settleGenerationLease(
+                            lease.leaseId,
+                            LeaseSettleRequestDto(
+                                status = "success",
+                                durationMs = (System.currentTimeMillis() - started).toInt().coerceAtLeast(0),
+                                usage = LeaseUsageReportDto(
+                                    ttsUtf8Bytes = sentBytes.get(),
+                                    ttsChars = sentChars.get(),
+                                    requestCount = reqCount.get().coerceAtLeast(1),
+                                ),
+                            ),
+                        )
+                        if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
+                    }
+                } else {
+                    runCatching { api.releaseGenerationLease(lease.leaseId, "USER_CANCELLED") }
+                }
+            }
             throw e
         } catch (e: TtsRateLimitedException) {
-            runCatching {
-                api.settleGenerationLease(
-                    lease.leaseId,
-                    LeaseSettleRequestDto(
-                        status = "rate_limited",
-                        durationMs = (System.currentTimeMillis() - started).toInt(),
-                        errorCode = "PROVIDER_RATE_LIMITED",
-                        usage = LeaseUsageReportDto(ttsUtf8Bytes = 0),
-                    ),
-                )
+            withContext(NonCancellable) {
+                runCatching {
+                    val settle = api.settleGenerationLease(
+                        lease.leaseId,
+                        LeaseSettleRequestDto(
+                            status = if (okCount.get() > 0) "success" else "rate_limited",
+                            durationMs = (System.currentTimeMillis() - started).toInt(),
+                            errorCode = "PROVIDER_RATE_LIMITED",
+                            usage = LeaseUsageReportDto(
+                                ttsUtf8Bytes = sentBytes.get(),
+                                ttsChars = sentChars.get(),
+                                requestCount = reqCount.get(),
+                            ),
+                        ),
+                    )
+                    if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
+                }
             }
-            throw NetworkBlockedException("语音合成服务繁忙，请稍后继续生成")
+            throw NetworkBlockedException("Fish Audio 语音服务限流（HTTP ${e.httpStatus}），请稍后继续")
         } catch (e: TtsPermanentException) {
-            runCatching {
-                api.settleGenerationLease(
-                    lease.leaseId,
-                    LeaseSettleRequestDto(
-                        status = "failed",
-                        durationMs = (System.currentTimeMillis() - started).toInt(),
-                        errorCode = "HTTP_${e.httpStatus}",
-                        usage = LeaseUsageReportDto(ttsUtf8Bytes = 0),
-                    ),
-                )
+            withContext(NonCancellable) {
+                runCatching {
+                    val settle = api.settleGenerationLease(
+                        lease.leaseId,
+                        LeaseSettleRequestDto(
+                            status = if (okCount.get() > 0) "success" else "failed",
+                            durationMs = (System.currentTimeMillis() - started).toInt(),
+                            errorCode = "HTTP_${e.httpStatus}",
+                            usage = LeaseUsageReportDto(
+                                ttsUtf8Bytes = sentBytes.get(),
+                                ttsChars = sentChars.get(),
+                                requestCount = reqCount.get(),
+                            ),
+                        ),
+                    )
+                    if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
+                }
             }
-            throw ServiceBlockedException("PROVIDER_ERROR", "内置语音合成服务异常，请稍后重试")
+            throw ServiceBlockedException(
+                "TTS_HTTP_${e.httpStatus}",
+                "语音合成失败（Fish Audio HTTP ${e.httpStatus}）：${e.message?.take(90) ?: "请检查音色与模型配置"}",
+            )
         } catch (e: IOException) {
-            runCatching { api.releaseGenerationLease(lease.leaseId, "NETWORK_ERROR") }
-            throw NetworkBlockedException("网络连接不稳定，请恢复网络后继续生成")
+            withContext(NonCancellable) {
+                if (okCount.get() > 0) {
+                    runCatching {
+                        val settle = api.settleGenerationLease(
+                            lease.leaseId,
+                            LeaseSettleRequestDto(
+                                status = "success",
+                                durationMs = (System.currentTimeMillis() - started).toInt(),
+                                errorCode = "NETWORK_ERROR",
+                                usage = LeaseUsageReportDto(
+                                    ttsUtf8Bytes = sentBytes.get(),
+                                    ttsChars = sentChars.get(),
+                                    requestCount = reqCount.get(),
+                                ),
+                            ),
+                        )
+                        if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
+                    }
+                } else {
+                    runCatching { api.releaseGenerationLease(lease.leaseId, "NETWORK_ERROR") }
+                }
+            }
+            throw NetworkBlockedException("无法连接 Fish Audio 语音服务（${shortNetworkReason(e)}），请检查网络或代理")
         } finally {
             secret.close()
             liveSecrets -= secret
         }
     }
 
-    private fun <T> unwrapLeaseResult(result: ApiResult<T>): T {
+    private fun <T> unwrapLeaseResult(result: ApiResult<T>, stageName: String): T {
         return when (result) {
             is ApiResult.Success -> result.data
             is ApiResult.Failure -> when {
-                result.isNetworkError -> throw NetworkBlockedException("无法连接云端服务，请检查网络后重试")
-                result.code == ApiErrorCode.QUOTA_EXHAUSTED -> throw QuotaBlockedException(
-                    blockedWindows = result.details["blockedWindows"]?.toString()
+                result.isNetworkError -> throw NetworkBlockedException(
+                    "${stageName}连接云端失败（${shortNetworkReason(result.cause)}），请检查网络后重试",
+                )
+                result.code == ApiErrorCode.QUOTA_EXHAUSTED -> {
+                    val reason = result.details["reason"]?.toString()?.trim('"')
+                    if (reason == "too_many_in_flight") {
+                        throw NetworkBlockedException("云端在途并发请求较多，请稍等几秒后点击「继续生成」")
+                    }
+                    val blocked = result.details["blockedWindows"]?.toString()
                         ?.removeSurrounding("[", "]")
                         ?.split(",")
                         ?.map { it.trim().trim('"') }
                         ?.filter { it.isNotEmpty() }
-                        .orEmpty(),
-                    nextRecoveryAt = result.details["nextRecoveryAt"]?.toString()?.trim('"')?.takeIf { it != "null" },
-                    eligibleAt = result.details["eligibleAt"]?.toString()?.trim('"')?.takeIf { it != "null" },
-                    message = result.message.ifBlank { "内置使用额度已用完" },
-                )
+                        .orEmpty()
+                    throw QuotaBlockedException(
+                        blockedWindows = blocked,
+                        nextRecoveryAt = result.details["nextRecoveryAt"]?.toString()?.trim('"')?.takeIf { it != "null" },
+                        eligibleAt = result.details["eligibleAt"]?.toString()?.trim('"')?.takeIf { it != "null" },
+                        message = result.message.ifBlank { "内置使用额度已用完" },
+                    )
+                }
                 result.code == ApiErrorCode.ENTITLEMENT_REQUIRED || result.code == ApiErrorCode.ACCOUNT_BANNED ->
                     throw EntitlementBlockedException(result.message.ifBlank { "当前账户方案暂不支持此操作" })
                 result.code == ApiErrorCode.FEATURE_DISABLED ->
-                    throw ServiceBlockedException("FEATURE_DISABLED", result.message.ifBlank { "内置生成能力暂未开放，您可在设置中配置自定义模型" })
+                    throw ServiceBlockedException("FEATURE_DISABLED", result.message.ifBlank { "内置生成能力暂未开放，请开启云端开关或配置自定义模型" })
                 result.code == ApiErrorCode.MAINTENANCE ->
                     throw ServiceBlockedException("MAINTENANCE", result.message.ifBlank { "生成服务正在维护，已生成章节仍可正常收听" })
                 else ->
-                    throw ServiceBlockedException(result.rawCode, result.message.ifBlank { "暂时无法开始生成，请稍后重试" })
+                    throw ServiceBlockedException(result.rawCode, "${stageName}授权失败：${result.message.ifBlank { result.rawCode }}")
             }
         }
     }
 
-    // -- Persistence & State Helpers ------------------------------------------
+    private fun shortNetworkReason(t: Throwable?): String = when (t) {
+        is SocketTimeoutException -> "请求超时"
+        is UnknownHostException -> "域名无法解析"
+        is ConnectException -> "连接被拒绝"
+        is SSLException -> "TLS 握手失败"
+        else -> t?.message?.take(48)?.ifBlank { "网络异常" } ?: "网络异常"
+    }
+
+    // -- Live Progress & Persistence Helpers ----------------------------------
+
+    private fun setChapterLive(
+        chapterId: String,
+        stageLabel: String,
+        doneUnits: Int,
+        totalUnits: Int,
+        percent: Int,
+        isCompiling: Boolean = false,
+        isSynthesizing: Boolean = false,
+        isMerging: Boolean = false,
+    ) {
+        _chapterLiveProgress.update { map ->
+            map + (chapterId to ChapterLiveProgress(
+                chapterId = chapterId,
+                stageLabel = stageLabel,
+                doneUnits = doneUnits,
+                totalUnits = totalUnits,
+                percent = percent,
+                isCompiling = isCompiling,
+                isSynthesizing = isSynthesizing,
+                isMerging = isMerging,
+            ))
+        }
+    }
+
+    private fun clearChapterLive(chapterId: String) {
+        _chapterLiveProgress.update { it - chapterId }
+    }
+
+    private suspend fun resetChapterOnInterrupt(chapter: ChapterEntity, error: String?) {
+        withContext(NonCancellable) {
+            clearChapterLive(chapter.chapterId)
+            val fresh = database.chapterDao().getChapter(chapter.chapterId) ?: chapter
+            if (fresh.state == "GENERATING") {
+                database.chapterDao().updateChapterStatus(
+                    chapterId = fresh.chapterId,
+                    state = "PENDING",
+                    progress = 0,
+                    audioPath = fresh.audioPath,
+                    durationMs = fresh.durationMs,
+                    engineType = engineType.name,
+                    errorMessage = error,
+                )
+            }
+            val art = database.chapterArtifactDao().getArtifact(chapter.chapterId)
+            if (art != null && (art.parseStatus == "COMPILING" || art.audioStatus == "SYNTHESIZING")) {
+                database.chapterArtifactDao().upsertArtifact(
+                    art.copy(
+                        parseStatus = if (art.parseStatus == "COMPILING") "PENDING" else art.parseStatus,
+                        audioStatus = if (art.audioStatus == "SYNTHESIZING") "PENDING" else art.audioStatus,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun resetGeneratingChaptersForBook(bookId: String) {
+        val chapters = database.chapterDao().getChaptersSync(bookId)
+        chapters.forEach { ch ->
+            clearChapterLive(ch.chapterId)
+            if (ch.state == "GENERATING") {
+                database.chapterDao().updateChapterStatus(
+                    chapterId = ch.chapterId,
+                    state = "PENDING",
+                    progress = 0,
+                    audioPath = ch.audioPath,
+                    durationMs = ch.durationMs,
+                    engineType = ch.engineType,
+                    errorMessage = null,
+                )
+            }
+        }
+        database.chapterArtifactDao().getArtifactsForBook(bookId).forEach { art ->
+            if (art.parseStatus == "COMPILING" || art.audioStatus == "SYNTHESIZING") {
+                database.chapterArtifactDao().upsertArtifact(
+                    art.copy(
+                        parseStatus = if (art.parseStatus == "COMPILING") "PENDING" else art.parseStatus,
+                        audioStatus = if (art.audioStatus == "SYNTHESIZING") "PENDING" else art.audioStatus,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
 
     private suspend fun loadBookRegistry(bookId: String): CharacterRegistry {
         val row = database.characterRegistryDao().getSnapshot(bookId)
@@ -1142,7 +1798,7 @@ class RealGenerationEngine(
                     "supporting" -> 50
                     else -> 10
                 },
-                voiceId = c.providerVoiceId,
+                voiceId = VoicePool.resolveFishVoiceId(c.providerVoiceId),
                 voiceName = spec?.label?.substringBefore("·")?.trim() ?: c.voiceCategory,
                 voiceMeta = meta,
             )
@@ -1208,15 +1864,21 @@ class RealGenerationEngine(
         currentChapterId: String,
         totalCount: Int,
         allTargetIds: List<String>,
+        runMode: GenerationRunMode = GenerationRunMode.FULL,
     ) {
         val task = database.taskDao().getTask(taskId) ?: return
         if (task.taskState != TaskState.RUNNING.name && task.taskState != TaskState.QUEUED.name) return
         val chapters = database.chapterDao().getChaptersSync(task.bookId).filter { it.chapterId in allTargetIds.toSet() }
-        val done = chapters.count { it.state == "DONE" }
+        val artifacts = database.chapterArtifactDao().getArtifactsForBook(task.bookId).associateBy { it.chapterId }
+        val done = when (runMode) {
+            GenerationRunMode.PARSE_ONLY -> chapters.count { artifacts[it.chapterId]?.parseStatus == "DONE" }
+            else -> chapters.count { it.state == "DONE" }
+        }
         val partialSum = chapters.sumOf {
-            when (it.state) {
-                "DONE" -> 100
-                "GENERATING" -> it.progressPercent.coerceIn(0, 99)
+            when {
+                runMode == GenerationRunMode.PARSE_ONLY && artifacts[it.chapterId]?.parseStatus == "DONE" -> 100
+                it.state == "DONE" -> 100
+                it.state == "GENERATING" -> it.progressPercent.coerceIn(0, 99)
                 else -> 0
             }
         }
@@ -1233,7 +1895,7 @@ class RealGenerationEngine(
         )
         GenerationForegroundService.updateProgress(
             context = appContext,
-            title = "正在生成《$bookTitle》",
+            title = "正在处理《$bookTitle》",
             text = "第 ${(done + 1).coerceAtMost(totalCount)} / $totalCount 章 · ${stage.displayLabel}",
             progress = (fraction * 100f).toInt(),
         )
@@ -1262,6 +1924,7 @@ class RealGenerationEngine(
 
     private suspend fun markTaskCompleted(taskId: String, totalCount: Int) {
         val task = database.taskDao().getTask(taskId) ?: return
+        taskRunModes.remove(taskId)
         database.taskDao().upsertTask(
             task.copy(
                 taskState = TaskState.COMPLETED.name,

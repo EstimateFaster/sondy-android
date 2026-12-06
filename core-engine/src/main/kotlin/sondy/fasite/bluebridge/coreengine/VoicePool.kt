@@ -100,6 +100,24 @@ object VoicePool {
 
     fun speedFor(category: String): Float? = BY_CATEGORY[category]?.speed
 
+    private val FISH_HEX_ID_REGEX = Regex("^[0-9a-fA-F]{32}$")
+
+    /**
+     * Normalizes any stored voice identifier (32-hex Fish Audio ID, Cloud DB primary key `sf_<cat>`,
+     * Story Forge category key, or legacy placeholder) into a valid Fish Audio `reference_id`.
+     */
+    fun resolveFishVoiceId(raw: String?, fallback: String = NARRATOR_VOICE_ID): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return fallback
+        if (FISH_HEX_ID_REGEX.matches(trimmed)) return trimmed.lowercase()
+        BY_CATEGORY[trimmed]?.let { return it.voiceId }
+        if (trimmed.startsWith("sf_")) {
+            val cat = trimmed.removePrefix("sf_")
+            BY_CATEGORY[cat]?.let { return it.voiceId }
+        }
+        return fallback
+    }
+
     /**
      * Exact 6-way fallback mapping inherited from Engine Lab `voices_pool.fallback_category`.
      */

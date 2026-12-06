@@ -256,6 +256,34 @@ class PlannerTtsAndAudioTest {
         }
     }
 
+    @Test
+    fun voiceIdResolutionNormalizesCloudKeysAndSingleSegmentUnitMatchesPlanCacheKey() {
+        assertEquals(VoicePool.NARRATOR_VOICE_ID, VoicePool.resolveFishVoiceId("sf_narrator_male"))
+        assertEquals(VoicePool.NARRATOR_VOICE_ID, VoicePool.resolveFishVoiceId("narrator_male"))
+        assertEquals(VoicePool.NARRATOR_VOICE_ID, VoicePool.resolveFishVoiceId("nonexistent_placeholder"))
+        assertEquals(VoicePool.voiceIdFor("female_lead_gentle"), VoicePool.resolveFishVoiceId("sf_female_lead_gentle"))
+        assertEquals("s2.1-pro-free", FishTtsClient.DEFAULT_MODEL)
+        assertEquals("s3-pro-free", FishTtsClient.FALLBACK_MODEL)
+
+        val reg = CharacterRegistry()
+        val seg = SegmentIR("s0001", "narration", "narr", "neutral", 0, 5, "风起青萍。", "风起青萍。")
+        val ir = ChapterIR(
+            bookId = "b_norm",
+            chapterIndex = 0,
+            chapterTitle = "第一章",
+            chapterSha256 = SourceIngest.sha256Hex("风起青萍。".toByteArray()),
+            textCpLen = 5,
+            segments = listOf(seg),
+            coverage = IrCoverage(5, 5, 0, 0, true),
+        )
+        // Passing legacy Cloud DB PK "sf_narrator_male" must resolve to real 32-hex Fish reference_id
+        val plan = RenderPlanner.buildPlan(ir, reg, narratorVoiceId = "sf_narrator_male")
+        val single = RenderPlanner.buildSingleSegmentUnit(seg, reg, narratorVoiceId = "sf_narrator_male")!!
+        assertEquals(VoicePool.NARRATOR_VOICE_ID, plan.units.first().voiceId)
+        assertEquals(plan.units.first().voiceId, single.voiceId)
+        assertEquals(plan.units.first().cacheKey, single.cacheKey)
+    }
+
     private fun writeSinePcmFile(file: File, sampleCount: Int): File {
         val buf = ByteBuffer.allocate(sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until sampleCount) {

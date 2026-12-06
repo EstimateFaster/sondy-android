@@ -419,7 +419,7 @@ data class QuotaWindowDto(
     val blocked: Boolean = false,
 ) {
     val parsedKind: QuotaWindowKind get() = QuotaWindowKind.fromApi(kind)
-    val remainingIntPercent: Int get() = remainingPercent.toInt().coerceIn(0, 100)
+    val remainingIntPercent: Int get() = kotlin.math.round(remainingPercent).toInt().coerceIn(0, 100)
 }
 
 @Serializable

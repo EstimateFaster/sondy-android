@@ -54,6 +54,7 @@ object SondyRoutes {
     const val IMPORT = "import"
     const val CREATE = "create"
     const val BOOK = "book/{bookId}"
+    const val CHAPTER = "chapter/{bookId}/{chapterId}"
     const val GENERATING = "generating/{bookId}"
     const val ROLES = "roles/{bookId}"
     const val PLAYER = "player"
@@ -72,6 +73,7 @@ object SondyRoutes {
     const val COVER_CROP = "cover_crop"
 
     fun book(bookId: String) = "book/$bookId"
+    fun chapter(bookId: String, chapterId: String) = "chapter/$bookId/$chapterId"
     fun generating(bookId: String) = "generating/$bookId"
     fun roles(bookId: String) = "roles/$bookId"
 }
@@ -290,6 +292,7 @@ private fun SignedInScaffold(
     val navController = rememberNavController()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val chapterLiveProgress by viewModel.chapterLiveProgress.collectAsState()
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -489,7 +492,7 @@ private fun SignedInScaffold(
                     onAutoSplit = { viewModel.autoSplitDraftChapters() },
                     onUpdateSelection = { viewModel.updateDraftSelection(it) },
                     onUpdateMode = { viewModel.updateDraftNarrationMode(it) },
-                    onSelectVoice = { v -> viewModel.updateDraftNarratorVoice(v.voiceId, v.name) },
+                    onSelectVoice = { v -> viewModel.updateDraftNarratorVoice(v.providerVoiceId.ifBlank { v.voiceId }, v.name) },
                     onRandomizeCover = { viewModel.randomizeDraftCover() },
                     onImportCover = { uri ->
                         viewModel.startCoverCrop(uri, targetBookId = null)
@@ -524,15 +527,26 @@ private fun SignedInScaffold(
                 BookDetailScreen(
                     item = item,
                     roles = roles,
+                    chapterArtifacts = uiState.chapterArtifacts,
+                    chapterLiveProgress = chapterLiveProgress,
                     playerState = playerState,
                     hasMiniPlayer = showMiniPlayer,
                     onBack = { navController.popBackStack() },
                     onOpenGenerating = { navController.navigate(SondyRoutes.generating(it)) },
+                    onOpenChapterWorkbench = { bId, chId ->
+                        viewModel.openChapterWorkbench(bId, chId)
+                        navController.navigate(SondyRoutes.chapter(bId, chId))
+                    },
                     onStartGeneration = { targetBookId ->
                         viewModel.startGenerationForBook(targetBookId) { bId ->
                             navController.navigate(SondyRoutes.generating(bId))
                         }
                     },
+                    onStartCustomGeneration = { targetBookId, chIds, mode, force ->
+                        viewModel.startCustomGeneration(targetBookId, chIds, mode, force)
+                    },
+                    onPauseTask = { viewModel.pauseTask(it) },
+                    onResumeTask = { viewModel.resumeTask(it) },
                     onPlayChapter = { bId, chId ->
                         if (viewModel.playBookChapter(bId, chId)) {
                             navController.navigate(SondyRoutes.PLAYER)
@@ -556,6 +570,84 @@ private fun SignedInScaffold(
             }
 
             composable(
+                route = SondyRoutes.CHAPTER,
+                arguments = listOf(
+                    navArgument("bookId") { type = NavType.StringType },
+                    navArgument("chapterId") { type = NavType.StringType },
+                ),
+            ) { entry ->
+                val bookId = entry.arguments?.getString("bookId").orEmpty()
+                val chapterId = entry.arguments?.getString("chapterId").orEmpty()
+                val bookItem = uiState.books.firstOrNull { it.book.bookId == bookId }
+                val latestState = bookItem?.latestTask?.taskState
+                val isBookBusy = latestState == sondy.fasite.bluebridge.engine.TaskState.RUNNING.name ||
+                    latestState == sondy.fasite.bluebridge.engine.TaskState.QUEUED.name
+                LaunchedEffect(bookId, chapterId) {
+                    if (uiState.chapterWorkbench?.chapterId != chapterId) {
+                        viewModel.openChapterWorkbench(bookId, chapterId)
+                    }
+                }
+                DisposableEffect(chapterId) {
+                    onDispose { viewModel.stopVoiceAudition() }
+                }
+                ChapterWorkbenchScreen(
+                    workbench = uiState.chapterWorkbench?.takeIf { it.chapterId == chapterId },
+                    loading = uiState.workbenchLoading,
+                    liveProgress = chapterLiveProgress[chapterId],
+                    auditionVoiceId = auditionVoiceId,
+                    auditioningSegmentId = uiState.auditioningSegmentId,
+                    isTaskBusyForBook = isBookBusy,
+                    hasMiniPlayer = showMiniPlayer,
+                    onBack = {
+                        viewModel.closeChapterWorkbench()
+                        navController.popBackStack()
+                    },
+                    onParseChapter = { force ->
+                        viewModel.startCustomGeneration(
+                            bookId = bookId,
+                            chapterIds = listOf(chapterId),
+                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.PARSE_ONLY,
+                            forceReparse = force,
+                        )
+                    },
+                    onRenderChapter = {
+                        viewModel.startCustomGeneration(
+                            bookId = bookId,
+                            chapterIds = listOf(chapterId),
+                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.RENDER_ONLY,
+                            forceReparse = false,
+                        )
+                    },
+                    onFullGenerateChapter = {
+                        viewModel.startCustomGeneration(
+                            bookId = bookId,
+                            chapterIds = listOf(chapterId),
+                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.FULL,
+                            forceReparse = false,
+                        )
+                    },
+                    onPlayWholeChapter = {
+                        if (viewModel.playBookChapter(bookId, chapterId)) {
+                            navController.navigate(SondyRoutes.PLAYER)
+                        }
+                    },
+                    onPlayAllCachedSegments = {
+                        viewModel.playWorkbenchCachedSegments(bookId, chapterId)
+                    },
+                    onAuditionSegment = { segId, forceRegen ->
+                        viewModel.auditionWorkbenchSegment(bookId, chapterId, segId, forceRegen)
+                    },
+                    onSaveSegmentEdit = { segId, spkId, emo, txt ->
+                        viewModel.updateWorkbenchSegment(bookId, chapterId, segId, spkId, emo, txt)
+                    },
+                    onAddCharacterAndAssign = { segId, name, cat, emo ->
+                        viewModel.addCharacterAndAssignSegment(bookId, chapterId, segId, name, cat, emo)
+                    },
+                    onOpenRoles = { navController.navigate(SondyRoutes.roles(bookId)) },
+                )
+            }
+
+            composable(
                 route = SondyRoutes.GENERATING,
                 arguments = listOf(navArgument("bookId") { type = NavType.StringType }),
             ) { entry ->
@@ -565,6 +657,7 @@ private fun SignedInScaffold(
                 GeneratingTaskScreen(
                     item = item,
                     roles = roles,
+                    chapterLiveProgress = chapterLiveProgress,
                     isOffline = uiState.isOffline,
                     serverClock = viewModel.serverClock,
                     onBack = { navController.popBackStack() },
@@ -578,6 +671,10 @@ private fun SignedInScaffold(
                         }
                     },
                     onOpenBook = { navController.navigate(SondyRoutes.book(it)) },
+                    onOpenChapterWorkbench = { bId, chId ->
+                        viewModel.openChapterWorkbench(bId, chId)
+                        navController.navigate(SondyRoutes.chapter(bId, chId))
+                    },
                     onOpenRoles = { navController.navigate(SondyRoutes.roles(it)) },
                 )
             }

@@ -119,6 +119,7 @@ object RenderPlanner {
             val endsParagraph: Boolean,
         )
 
+        val safeNarratorVoiceId = VoicePool.resolveFishVoiceId(narratorVoiceId)
         val pieces = mutableListOf<RawPiece>()
         for (seg in ir.segments) {
             val clean = seg.renderText.trim()
@@ -130,14 +131,15 @@ object RenderPlanner {
                 SixTuple(
                     "narration",
                     "narr",
-                    narratorVoiceId.ifBlank { VoicePool.NARRATOR_VOICE_ID },
+                    safeNarratorVoiceId,
                     VoicePool.NARRATOR_CATEGORY,
                     null,
                     emo,
                 )
             } else {
                 val rec = if (seg.speakerId.startsWith("c")) registry.get(seg.speakerId) else null
-                val vid = rec?.providerVoiceId ?: VoicePool.voiceIdFor(VoicePool.fallbackCategory("unknown", "minor"))
+                val rawVid = rec?.providerVoiceId ?: VoicePool.voiceIdFor(VoicePool.fallbackCategory("unknown", "minor"))
+                val vid = VoicePool.resolveFishVoiceId(rawVid, safeNarratorVoiceId)
                 val cat = rec?.voiceCategory ?: VoicePool.fallbackCategory("unknown", "minor")
                 val emo = Emotion.normalizeOrNull(seg.emotion) ?: Emotion.NEUTRAL
                 SixTuple("dialogue", seg.speakerId, vid, cat, rec?.speed, emo)
@@ -243,6 +245,58 @@ object RenderPlanner {
             chapterSha256 = ir.chapterSha256,
             ttsModel = ttsModel,
             units = units,
+        )
+    }
+
+    /**
+     * Builds a single [RenderUnit] for per-sentence audition/preview in the Chapter Workbench,
+     * sharing the exact same voice resolution, emotion marker, and cache key formula as [buildPlan].
+     */
+    fun buildSingleSegmentUnit(
+        seg: SegmentIR,
+        registry: CharacterRegistry,
+        narratorVoiceId: String = VoicePool.NARRATOR_VOICE_ID,
+        singleNarratorMode: Boolean = false,
+        ttsModel: String = FishTtsClient.DEFAULT_MODEL,
+    ): RenderUnit? {
+        val clean = seg.renderText.trim()
+        if (clean.isEmpty()) return null
+        val safeNarrator = VoicePool.resolveFishVoiceId(narratorVoiceId)
+        val (kind, speakerId, voiceId, voiceCat, speed, emotion) = if (singleNarratorMode || seg.kind == "narration") {
+            val emo = if (singleNarratorMode) Emotion.NEUTRAL else (Emotion.normalizeOrNull(seg.emotion) ?: Emotion.NEUTRAL)
+            SixTuple("narration", "narr", safeNarrator, VoicePool.NARRATOR_CATEGORY, null, emo)
+        } else {
+            val rec = if (seg.speakerId.startsWith("c")) registry.get(seg.speakerId) else null
+            val rawVid = rec?.providerVoiceId ?: VoicePool.voiceIdFor(VoicePool.fallbackCategory("unknown", "minor"))
+            val vid = VoicePool.resolveFishVoiceId(rawVid, safeNarrator)
+            val cat = rec?.voiceCategory ?: VoicePool.fallbackCategory("unknown", "minor")
+            val emo = Emotion.normalizeOrNull(seg.emotion) ?: Emotion.NEUTRAL
+            SixTuple("dialogue", seg.speakerId, vid, cat, rec?.speed, emo)
+        }
+        val firstChunk = splitTextDeterministically(clean, MAX_UNIT_CHARS).firstOrNull() ?: clean
+        val ttsText = Emotion.formatWithFishMarker(firstChunk, emotion)
+        val key = computeCacheKey(
+            text = firstChunk,
+            emotion = emotion.wireName,
+            voiceId = voiceId,
+            speed = speed,
+            model = ttsModel,
+        )
+        return RenderUnit(
+            unitId = "seg_${seg.id}",
+            index = 0,
+            segmentIds = listOf(seg.id),
+            kind = kind,
+            speakerId = speakerId,
+            voiceId = voiceId,
+            voiceCategory = voiceCat,
+            emotion = emotion.wireName,
+            speed = speed,
+            text = firstChunk,
+            ttsText = ttsText,
+            utf8Bytes = ttsText.toByteArray(Charsets.UTF_8).size,
+            pauseAfterMs = PAUSE_FINAL_MS,
+            cacheKey = key,
         )
     }
 

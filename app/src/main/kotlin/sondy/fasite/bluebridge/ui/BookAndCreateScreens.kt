@@ -28,11 +28,14 @@ import sondy.fasite.bluebridge.BookWithChapters
 import sondy.fasite.bluebridge.BuildConfig
 import sondy.fasite.bluebridge.DraftImportState
 import sondy.fasite.bluebridge.SondyUiState
+import sondy.fasite.bluebridge.data.db.ChapterArtifactEntity
 import sondy.fasite.bluebridge.data.db.ChapterEntity
 import sondy.fasite.bluebridge.data.db.RoleBindingEntity
 import sondy.fasite.bluebridge.data.importer.TxtCharsetOption
 import sondy.fasite.bluebridge.designsystem.*
 import sondy.fasite.bluebridge.engine.BookExportFormat
+import sondy.fasite.bluebridge.engine.ChapterLiveProgress
+import sondy.fasite.bluebridge.engine.GenerationRunMode
 import sondy.fasite.bluebridge.engine.NarrationMode
 import sondy.fasite.bluebridge.engine.TaskState
 import sondy.fasite.bluebridge.network.dto.VoiceDto
@@ -43,11 +46,17 @@ import sondy.fasite.bluebridge.player.PlayerUiState
 fun BookDetailScreen(
     item: BookWithChapters?,
     roles: List<RoleBindingEntity>,
+    chapterArtifacts: Map<String, ChapterArtifactEntity> = emptyMap(),
+    chapterLiveProgress: Map<String, ChapterLiveProgress> = emptyMap(),
     playerState: PlayerUiState,
     hasMiniPlayer: Boolean,
     onBack: () -> Unit,
     onOpenGenerating: (String) -> Unit,
+    onOpenChapterWorkbench: (bookId: String, chapterId: String) -> Unit = { _, _ -> },
     onStartGeneration: (String) -> Unit = {},
+    onStartCustomGeneration: (bookId: String, chapterIds: List<String>, mode: GenerationRunMode, forceReparse: Boolean) -> Unit = { _, _, _, _ -> },
+    onPauseTask: (String) -> Unit = {},
+    onResumeTask: (String) -> Unit = {},
     onPlayChapter: (String, String?) -> Unit,
     onRetryChapter: (String, String) -> Unit,
     onOpenRoles: (String) -> Unit,
@@ -105,6 +114,33 @@ fun BookDetailScreen(
 
         val task = item.latestTask
         val taskState = task?.taskState?.let { runCatching { TaskState.valueOf(it) }.getOrNull() }
+        val isRunning = taskState == TaskState.RUNNING || taskState == TaskState.QUEUED
+        val totalChapters = item.chapters.size.coerceAtLeast(1)
+
+        // Smart default 5-chapter window starting right after last completed chapter (Story Forge style!)
+        val defaultStartIndex = remember(item.book.bookId, item.doneCount, totalChapters) {
+            val lastDone = item.chapters.lastOrNull { it.state == "DONE" }?.orderIndex ?: 0
+            if (lastDone in 1 until totalChapters) lastDone + 1 else 1
+        }
+        var runMode by remember(item.book.bookId) { mutableStateOf(GenerationRunMode.FULL) }
+        var rangeStart by remember(item.book.bookId, defaultStartIndex) { mutableStateOf(defaultStartIndex) }
+        var rangeEnd by remember(item.book.bookId, defaultStartIndex, totalChapters) {
+            mutableStateOf((defaultStartIndex + 4).coerceAtMost(totalChapters))
+        }
+        var forceReparse by remember(item.book.bookId) { mutableStateOf(false) }
+        var multiSelectMode by remember(item.book.bookId) { mutableStateOf(false) }
+        var customSelectedIds by remember(item.book.bookId) { mutableStateOf(emptySet<String>()) }
+
+        val targetSelectionIds = remember(item.chapters, multiSelectMode, customSelectedIds, rangeStart, rangeEnd) {
+            if (multiSelectMode) {
+                item.chapters.filter { it.chapterId in customSelectedIds }.map { it.chapterId }
+            } else {
+                val lo = minOf(rangeStart, rangeEnd).coerceIn(1, totalChapters)
+                val hi = maxOf(rangeStart, rangeEnd).coerceIn(lo, totalChapters)
+                item.chapters.filter { it.orderIndex in lo..hi }.map { it.chapterId }
+            }
+        }
+
         val filteredChapters = remember(item.chapters, searchQuery) {
             val q = searchQuery.trim()
             if (q.isEmpty()) item.chapters else item.chapters.filter {
@@ -164,29 +200,13 @@ fun BookDetailScreen(
                 }
             }
 
-            // Status-driven Primary Actions
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (task != null && taskState != TaskState.COMPLETED && taskState != TaskState.CANCELLED) {
-                        SondyButton(
-                            text = if (taskState == TaskState.FAILED) "处理失败" else "生成任务",
-                            icon = if (taskState == TaskState.FAILED) SondyIconName.Refresh else SondyIconName.Layers,
-                            style = ButtonStyle.ACCENT,
-                            onClick = { onOpenGenerating(item.book.bookId) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (item.doneCount > 0) {
-                            SondyButton(
-                                text = "收听",
-                                icon = SondyIconName.Play,
-                                style = ButtonStyle.GHOST,
-                                onClick = { onPlayChapter(item.book.bookId, null) },
-                            )
-                        }
-                    } else if (item.doneCount > 0) {
+            // Quick Playback / Export strip when audio exists
+            if (item.doneCount > 0) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         SondyButton(
                             text = if (item.book.lastListenedChapterId != null) "继续收听" else "开始收听",
                             icon = SondyIconName.Play,
@@ -194,28 +214,250 @@ fun BookDetailScreen(
                             onClick = { onPlayChapter(item.book.bookId, null) },
                             modifier = Modifier.weight(1f),
                         )
-                        if (item.chapters.any { it.state != "DONE" && it.state != "EXCLUDED" }) {
-                            SondyButton(
-                                text = "生成剩余",
-                                icon = SondyIconName.Layers,
-                                style = ButtonStyle.SOFT,
-                                onClick = { onStartGeneration(item.book.bookId) },
-                            )
-                        }
                         SondyButton(
-                            text = "导出",
+                            text = "导出音频",
                             icon = SondyIconName.Download,
                             style = ButtonStyle.GHOST,
                             onClick = { showExportSheet = true },
                         )
-                    } else {
-                        SondyButton(
-                            text = "开始生成有声书",
-                            icon = SondyIconName.Layers,
-                            style = ButtonStyle.ACCENT,
-                            onClick = { onStartGeneration(item.book.bookId) },
-                            modifier = Modifier.weight(1f),
-                        )
+                    }
+                }
+            }
+
+            // Story Forge-style Transparent Generation Control Card (Selective Chapters + Mode + Live Status)
+            item {
+                val activeLive = item.chapters.firstNotNullOfOrNull { chapterLiveProgress[it.chapterId] }
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, if (isRunning) colors.accent.copy(alpha = 0.45f) else colors.line),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (isRunning && task != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    color = colors.accent,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activeLive?.stageLabel ?: "正在后台处理（${task.completedChapters}/${task.totalChapters} 章）",
+                                        style = type.head.copy(fontSize = 15.sp),
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "点击任意章节可实时查看剧本分配并逐句试听",
+                                        style = type.caption,
+                                        color = colors.ink3,
+                                    )
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = { (task.progressFraction ?: 0.05f).coerceIn(0.05f, 1f) },
+                                color = colors.accent,
+                                trackColor = colors.accentSoft,
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SondyButton(
+                                    text = "进度详情",
+                                    icon = SondyIconName.Layers,
+                                    style = ButtonStyle.SOFT,
+                                    onClick = { onOpenGenerating(item.book.bookId) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                SondyButton(
+                                    text = "暂停",
+                                    icon = SondyIconName.Pause,
+                                    style = ButtonStyle.GHOST,
+                                    onClick = { onPauseTask(task.taskId) },
+                                )
+                            }
+                        } else {
+                            // Show real diagnostic error banner if previous task paused/failed with an error
+                            if (task != null && !task.errorMessage.isNullOrBlank() && taskState != TaskState.COMPLETED && taskState != TaskState.CANCELLED) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.dangerSoft,
+                                    border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.32f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = when (taskState) {
+                                                    TaskState.WAITING_QUOTA -> "等待额度恢复"
+                                                    TaskState.WAITING_NETWORK -> "网络 / 服务暂缓"
+                                                    else -> "上次任务已中断"
+                                                },
+                                                style = type.caption,
+                                                color = colors.danger,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = task.errorMessage!!,
+                                                style = type.caption,
+                                                color = colors.ink,
+                                            )
+                                        }
+                                        TextButton(onClick = { onResumeTask(task.taskId) }) {
+                                            Text("继续", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Mode Selector Pills (解析+生成 / 仅解析剧本 / 仅合成音频)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                GenerationRunMode.entries.forEach { m ->
+                                    val selected = runMode == m
+                                    Surface(
+                                        onClick = { runMode = m },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) colors.accent else colors.paper2,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = m.displayLabel,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) Color.White else colors.ink2,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Chapter Selection Mode: Range stepper OR Custom multi-select
+                            if (!multiSelectMode) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("选章范围", style = type.sub, color = colors.ink2)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        ChapterStepperPill(
+                                            label = "第 $rangeStart 章",
+                                            onDec = { rangeStart = (rangeStart - 1).coerceAtLeast(1) },
+                                            onInc = {
+                                                rangeStart = (rangeStart + 1).coerceAtMost(totalChapters)
+                                                if (rangeEnd < rangeStart) rangeEnd = rangeStart
+                                            },
+                                        )
+                                        Text("至", style = type.caption, color = colors.ink3)
+                                        ChapterStepperPill(
+                                            label = "第 $rangeEnd 章",
+                                            onDec = { rangeEnd = (rangeEnd - 1).coerceAtLeast(rangeStart) },
+                                            onInc = { rangeEnd = (rangeEnd + 1).coerceAtMost(totalChapters) },
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "自由选章：已在下方勾选 ${customSelectedIds.size} 章",
+                                        style = type.sub,
+                                        color = colors.accent,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = if (customSelectedIds.size == item.chapters.size) "清空" else "全选",
+                                        style = type.caption,
+                                        color = colors.accent,
+                                        modifier = Modifier.clickable {
+                                            customSelectedIds = if (customSelectedIds.size == item.chapters.size) {
+                                                emptySet()
+                                            } else {
+                                                item.chapters.map { it.chapterId }.toSet()
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+
+                            // Quick presets + multi-select toggle + force reparse
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                QuickSelectChip(
+                                    label = if (multiSelectMode) "切换按范围选" else "自由勾章",
+                                    active = multiSelectMode,
+                                    onClick = {
+                                        multiSelectMode = !multiSelectMode
+                                        if (multiSelectMode && customSelectedIds.isEmpty()) {
+                                            val lo = minOf(rangeStart, rangeEnd)
+                                            val hi = maxOf(rangeStart, rangeEnd)
+                                            customSelectedIds = item.chapters
+                                                .filter { it.orderIndex in lo..hi }
+                                                .map { it.chapterId }
+                                                .toSet()
+                                        }
+                                    },
+                                )
+                                QuickSelectChip(
+                                    label = "下一批5章",
+                                    active = false,
+                                    onClick = {
+                                        multiSelectMode = false
+                                        rangeStart = defaultStartIndex
+                                        rangeEnd = (defaultStartIndex + 4).coerceAtMost(totalChapters)
+                                    },
+                                )
+                                QuickSelectChip(
+                                    label = "重解析",
+                                    active = forceReparse,
+                                    onClick = { forceReparse = !forceReparse },
+                                )
+                            }
+
+                            SondyButton(
+                                text = "开始${runMode.displayLabel}（共 ${targetSelectionIds.size} 章）",
+                                icon = SondyIconName.Layers,
+                                style = ButtonStyle.ACCENT,
+                                enabled = targetSelectionIds.isNotEmpty(),
+                                onClick = {
+                                    onStartCustomGeneration(item.book.bookId, targetSelectionIds, runMode, forceReparse)
+                                    multiSelectMode = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
@@ -274,12 +516,33 @@ fun BookDetailScreen(
 
             items(filteredChapters, key = { it.chapterId }) { ch ->
                 val isPlayingThis = playerState.bookId == item.book.bookId && playerState.chapterId == ch.chapterId
+                val artifact = chapterArtifacts[ch.chapterId]
+                val live = chapterLiveProgress[ch.chapterId]
+                val isChecked = ch.chapterId in customSelectedIds
                 ChapterListRow(
                     chapter = ch,
+                    artifact = artifact,
+                    liveProgress = live,
                     isCurrent = isPlayingThis,
                     isPlaying = isPlayingThis && playerState.isPlaying,
+                    multiSelectMode = multiSelectMode,
+                    checked = isChecked,
+                    busy = isRunning,
+                    onOpenWorkbench = {
+                        if (multiSelectMode) {
+                            customSelectedIds = if (isChecked) customSelectedIds - ch.chapterId else customSelectedIds + ch.chapterId
+                        } else {
+                            onOpenChapterWorkbench(item.book.bookId, ch.chapterId)
+                        }
+                    },
+                    onQuickRun = {
+                        onStartCustomGeneration(item.book.bookId, listOf(ch.chapterId), GenerationRunMode.FULL, false)
+                    },
                     onPlay = { onPlayChapter(item.book.bookId, ch.chapterId) },
-                    onRetry = { task?.let { onRetryChapter(it.taskId, ch.chapterId) } },
+                    onRetry = {
+                        if (task != null) onRetryChapter(task.taskId, ch.chapterId)
+                        else onStartCustomGeneration(item.book.bookId, listOf(ch.chapterId), GenerationRunMode.FULL, false)
+                    },
                 )
             }
         }
@@ -474,81 +737,218 @@ fun BookDetailScreen(
 }
 
 @Composable
+private fun ChapterStepperPill(
+    label: String,
+    onDec: () -> Unit,
+    onInc: () -> Unit,
+) {
+    val colors = SondyTheme.colors
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.paper2,
+        border = BorderStroke(1.dp, colors.line),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(26.dp).clip(CircleShape).clickable(onClick = onDec),
+                contentAlignment = Alignment.Center,
+            ) {
+                SondyIcon(SondyIconName.Minus, size = 13.dp, tint = colors.ink2)
+            }
+            Text(
+                text = label,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.ink,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            Box(
+                modifier = Modifier.size(26.dp).clip(CircleShape).clickable(onClick = onInc),
+                contentAlignment = Alignment.Center,
+            ) {
+                SondyIcon(SondyIconName.Plus, size = 13.dp, tint = colors.ink2)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickSelectChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = SondyTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (active) colors.accentSoft else colors.paper2,
+        border = BorderStroke(1.dp, if (active) colors.accent else colors.line),
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) colors.accent else colors.ink2,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
 private fun ChapterListRow(
     chapter: ChapterEntity,
+    artifact: ChapterArtifactEntity?,
+    liveProgress: ChapterLiveProgress?,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    multiSelectMode: Boolean,
+    checked: Boolean,
+    busy: Boolean,
+    onOpenWorkbench: () -> Unit,
+    onQuickRun: () -> Unit,
     onPlay: () -> Unit,
     onRetry: () -> Unit,
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
-    val playable = chapter.state == "DONE"
+    val isParsed = artifact?.parseStatus == "DONE"
     Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 60.dp)
-                .then(if (playable) Modifier.clickable { onPlay() } else Modifier)
-                .padding(vertical = 12.dp),
+                .heightIn(min = 64.dp)
+                .clickable { onOpenWorkbench() }
+                .padding(vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = chapter.orderIndex.toString().padStart(2, '0'),
-                style = type.mono,
-                color = if (isCurrent) colors.accent else colors.ink4,
-                modifier = Modifier.width(26.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
+            if (multiSelectMode) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (checked) colors.accent else Color.Transparent)
+                        .border(1.5.dp, if (checked) colors.accent else colors.line2, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (checked) SondyIcon(SondyIconName.Check, size = 13.dp, tint = Color.White)
+                }
+            } else {
+                Text(
+                    text = chapter.orderIndex.toString().padStart(2, '0'),
+                    style = type.mono,
+                    color = if (isCurrent) colors.accent else colors.ink4,
+                    modifier = Modifier.width(26.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = chapter.title,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = when {
                         isCurrent -> colors.accent
-                        chapter.state == "PENDING" || chapter.state == "EXCLUDED" -> colors.ink3
                         else -> colors.ink
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
-                val (sub, subColor) = when (chapter.state) {
-                    "DONE" -> (formatDurationMs(chapter.durationMs) + if (isPlaying) " · 播放中" else "") to (if (isCurrent) colors.accent else colors.ink3)
-                    "GENERATING" -> "生成中 ${chapter.progressPercent}%" to colors.accent
-                    "FAILED" -> (chapter.errorMessage ?: "生成失败") to colors.danger
-                    "EXCLUDED" -> "未选择" to colors.ink4
-                    else -> "未生成" to colors.ink3
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Script Parse Pill
+                    val (parseLabel, parseColor) = when {
+                        liveProgress?.isCompiling == true -> "剧本解析中" to colors.accent
+                        isParsed -> "剧本已分配" to colors.ok
+                        artifact?.parseStatus == "FAILED" -> "解析失败" to colors.danger
+                        else -> "原文预览" to colors.ink3
+                    }
+                    Surface(shape = CircleShape, color = parseColor.copy(alpha = 0.12f)) {
+                        Text(
+                            text = parseLabel,
+                            fontSize = 10.5.sp,
+                            color = parseColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                    // Audio Status Pill / Live Sentence Progress
+                    val (audioLabel, audioColor) = when {
+                        liveProgress != null && (liveProgress.isSynthesizing || liveProgress.isMerging) ->
+                            liveProgress.stageLabel to colors.accent
+                        chapter.state == "DONE" ->
+                            (formatDurationMs(chapter.durationMs) + if (isPlaying) " · 播放中" else "") to (if (isCurrent) colors.accent else colors.ink3)
+                        chapter.state == "GENERATING" -> "处理中 ${chapter.progressPercent}%" to colors.accent
+                        chapter.state == "FAILED" -> "失败" to colors.danger
+                        else -> "未合成" to colors.ink4
+                    }
+                    Text(
+                        text = audioLabel,
+                        style = type.caption,
+                        color = audioColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(text = sub, style = type.caption, color = subColor)
+                if (!chapter.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = chapter.errorMessage!!,
+                        style = type.caption,
+                        color = colors.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            when (chapter.state) {
-                "DONE" -> {
-                    Surface(
-                        onClick = onPlay,
-                        shape = CircleShape,
-                        color = if (isCurrent) colors.accentSoft else colors.paper2,
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            SondyIcon(
-                                name = if (isPlaying) SondyIconName.Pause else SondyIconName.Play,
-                                size = 16.dp,
-                                tint = if (isCurrent) colors.accent else colors.ink,
-                            )
+            if (!multiSelectMode) {
+                when (chapter.state) {
+                    "DONE" -> {
+                        Surface(
+                            onClick = onPlay,
+                            shape = CircleShape,
+                            color = if (isCurrent) colors.accentSoft else colors.paper2,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                SondyIcon(
+                                    name = if (isPlaying) SondyIconName.Pause else SondyIconName.Play,
+                                    size = 15.dp,
+                                    tint = if (isCurrent) colors.accent else colors.ink,
+                                )
+                            }
                         }
                     }
-                }
-                "FAILED" -> {
-                    Surface(
-                        onClick = onRetry,
-                        shape = CircleShape,
-                        color = colors.dangerSoft,
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            SondyIcon(SondyIconName.Refresh, size = 16.dp, tint = colors.danger)
+                    "FAILED" -> {
+                        Surface(
+                            onClick = onRetry,
+                            shape = CircleShape,
+                            color = colors.dangerSoft,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                SondyIcon(SondyIconName.Refresh, size = 15.dp, tint = colors.danger)
+                            }
+                        }
+                    }
+                    else -> {
+                        Surface(
+                            onClick = { if (!busy) onQuickRun() },
+                            shape = CircleShape,
+                            color = colors.paper2,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                SondyIcon(
+                                    SondyIconName.Play,
+                                    size = 14.dp,
+                                    tint = if (busy) colors.ink4 else colors.ink2,
+                                )
+                            }
                         }
                     }
                 }
@@ -1089,7 +1489,7 @@ fun CreateConfirmScreen(
                     Spacer(Modifier.height(12.dp))
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(uiState.voices, key = { it.voiceId }) { voice ->
-                            val selected = voice.voiceId == draft.narratorVoiceId
+                            val selected = voice.providerVoiceId == draft.narratorVoiceId || voice.voiceId == draft.narratorVoiceId
                             Surface(
                                 onClick = {
                                     onSelectVoice(voice)

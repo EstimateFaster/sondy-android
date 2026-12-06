@@ -302,6 +302,69 @@ class SondyAudioPlayer(
         return true
     }
 
+    fun playLocalSnippet(key: String, file: File): Boolean {
+        if (_auditionVoiceId.value == key) {
+            stopVoicePreview()
+            return false
+        }
+        if (!file.isFile || file.length() < 64) return false
+        stopVoicePreview()
+        controller?.pause()
+        val p = ExoPlayer.Builder(context).build().apply {
+            addListener(
+                object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_ENDED) {
+                            stopVoicePreview()
+                        }
+                    }
+                },
+            )
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            prepare()
+            play()
+        }
+        previewPlayer = p
+        _auditionVoiceId.value = key
+        return true
+    }
+
+    fun playLocalSnippetQueue(items: List<Pair<String, File>>, startIndex: Int = 0): Boolean {
+        val valid = items.filter { (_, f) -> f.isFile && f.length() >= 64 }
+        if (valid.isEmpty()) return false
+        val idx = startIndex.coerceIn(0, valid.lastIndex)
+        stopVoicePreview()
+        controller?.pause()
+        val p = ExoPlayer.Builder(context).build().apply {
+            addListener(
+                object : Player.Listener {
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        val nextId = mediaItem?.mediaId
+                        if (nextId != null) _auditionVoiceId.value = nextId
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_ENDED) {
+                            stopVoicePreview()
+                        }
+                    }
+                },
+            )
+            setMediaItems(
+                valid.map { (k, f) ->
+                    MediaItem.Builder().setMediaId(k).setUri(Uri.fromFile(f)).build()
+                },
+                idx,
+                0L,
+            )
+            prepare()
+            play()
+        }
+        previewPlayer = p
+        _auditionVoiceId.value = valid[idx].first
+        return true
+    }
+
     fun stopVoicePreview() {
         previewPlayer?.release()
         previewPlayer = null

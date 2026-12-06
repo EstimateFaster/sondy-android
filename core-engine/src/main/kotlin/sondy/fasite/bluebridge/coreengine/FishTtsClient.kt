@@ -86,6 +86,21 @@ class FishTtsClient(
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    fun cachedAudioFileIfValid(unit: RenderUnit): File? {
+        val key = unit.cacheKey
+        val shardDir = File(cacheDir, key.take(2))
+        val audioFile = File(shardDir, "$key.mp3")
+        val metaFile = File(shardDir, "$key.json")
+        return if (loadVerifiedCache(audioFile, metaFile, key) != null) audioFile else null
+    }
+
+    fun invalidateCache(unit: RenderUnit) {
+        val key = unit.cacheKey
+        val shardDir = File(cacheDir, key.take(2))
+        File(shardDir, "$key.mp3").delete()
+        File(shardDir, "$key.json").delete()
+    }
+
     override suspend fun synthesize(unit: RenderUnit): TtsSynthResult {
         val started = System.currentTimeMillis()
         val key = unit.cacheKey
@@ -211,7 +226,8 @@ class FishTtsClient(
             }.toString()
             else -> buildJsonObject {
                 put("text", unit.ttsText)
-                if (unit.voiceId.isNotBlank()) put("reference_id", unit.voiceId)
+                val resolvedRef = VoicePool.resolveFishVoiceId(unit.voiceId)
+                if (resolvedRef.isNotBlank()) put("reference_id", resolvedRef)
                 put("format", "mp3")
                 put("mp3_bitrate", 64)
                 put("normalize", true)
@@ -300,8 +316,8 @@ class FishTtsClient(
 
     companion object {
         const val DEFAULT_ENDPOINT = "https://api.fish.audio/v1/tts"
-        const val DEFAULT_MODEL = "s3-pro-free"
-        const val FALLBACK_MODEL = "s2.1-pro-free"
+        const val DEFAULT_MODEL = "s2.1-pro-free"
+        const val FALLBACK_MODEL = "s3-pro-free"
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val PERMANENT_STATUS = setOf(400, 401, 402, 403, 404, 422)
