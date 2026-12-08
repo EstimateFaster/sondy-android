@@ -166,16 +166,16 @@ fun ProfileScreen(
             item { SondyOfflineBanner("离线状态 · 权益与额度暂未刷新") }
         }
 
-        // Group 1: Subscription & Quota
+        // Group 1: Subscription & Quota (streamlined — Redeem & Orders live inside Subscription Center)
         item {
             Column {
-                Text("订阅与额度", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
+                Text("会员与额度", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = colors.line)
                 SondyRow(
-                    title = "订阅",
+                    title = "订阅与会员",
                     icon = SondyIconName.Star,
-                    subtitle = subSummary,
+                    subtitle = if (pendingOrderCount > 0) "$subSummary · 有 $pendingOrderCount 笔待支付" else subSummary,
                     subtitleColor = if (subStatus == SubscriptionStatus.REVOKED) colors.danger else null,
                     onClick = onOpenSubscription,
                 )
@@ -186,43 +186,21 @@ fun ProfileScreen(
                     subtitleColor = if (uiState.exhaustedQuotaWindows.isNotEmpty()) colors.danger else null,
                     onClick = onOpenUsage,
                 )
-                SondyRow(title = "兑换码", icon = SondyIconName.Gift, onClick = onOpenRedeem)
-                SondyRow(
-                    title = "订单记录",
-                    icon = SondyIconName.FileIcon,
-                    subtitle = if (pendingOrderCount > 0) "有 $pendingOrderCount 笔待支付订单" else null,
-                    subtitleColor = if (pendingOrderCount > 0) colors.warn else null,
-                    onClick = onOpenOrders,
-                )
             }
         }
 
-        // Group 2: Creation & Voices
+        // Group 2: Voices & App (Custom Models tucked cleanly inside Settings -> 高级设置)
         item {
             Column {
-                Text("创作与声音", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
+                Text("声音与应用", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = colors.line)
-                SondyRow(
-                    title = "自定义模型",
-                    icon = SondyIconName.Model,
-                    onClick = onOpenModels,
-                )
                 SondyRow(
                     title = "精选音色",
                     icon = SondyIconName.Mic,
-                    value = if (uiState.voices.isNotEmpty()) "${uiState.voices.size} 个" else null,
+                    value = if (uiState.voices.isNotEmpty()) "${uiState.voices.size} 款可试听" else null,
                     onClick = onOpenVoices,
                 )
-            }
-        }
-
-        // Group 3: App
-        item {
-            Column {
-                Text("应用", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
-                Spacer(Modifier.height(6.dp))
-                HorizontalDivider(color = colors.line)
                 if (uiState.announcements.isNotEmpty()) {
                     SondyRow(
                         title = "公告通知",

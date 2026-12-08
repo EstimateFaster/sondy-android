@@ -22,13 +22,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import sondy.fasite.bluebridge.data.cover.CoverSpec
 import sondy.fasite.bluebridge.data.db.BookEntity
 import sondy.fasite.bluebridge.data.db.ChapterEntity
 import sondy.fasite.bluebridge.data.db.PlaybackStateEntity
 import sondy.fasite.bluebridge.data.db.SondyDatabase
 import sondy.fasite.bluebridge.data.storage.LocalStorageManager
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.zip.Inflater
 
 data class PlayerUiState(
     val bookId: String? = null,
@@ -273,6 +278,8 @@ class SondyAudioPlayer(
         _state.value = PlayerUiState()
     }
 
+    private var previewFetchJob: Job? = null
+
     fun toggleVoicePreview(voiceId: String, previewUrl: String?): Boolean {
         if (_auditionVoiceId.value == voiceId) {
             stopVoicePreview()
@@ -283,6 +290,44 @@ class SondyAudioPlayer(
         }
         stopVoicePreview()
         controller?.pause()
+
+        val hashIdx = previewUrl.indexOf("#offset=")
+        if (hashIdx > 0) {
+            val baseZipUrl = previewUrl.substring(0, hashIdx)
+            val params = previewUrl.substring(hashIdx + 1)
+                .split('&')
+                .mapNotNull { kv ->
+                    val eq = kv.indexOf('=')
+                    if (eq > 0) kv.substring(0, eq) to kv.substring(eq + 1) else null
+                }
+                .toMap()
+            val offset = params["offset"]?.toLongOrNull() ?: return false
+            val csize = params["csize"]?.toIntOrNull() ?: return false
+            val method = params["method"]?.toIntOrNull() ?: 8
+            val fileName = (params["name"] ?: "$voiceId.wav").replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            _auditionVoiceId.value = voiceId
+            previewFetchJob = scope.launch {
+                val wavFile = withContext(Dispatchers.IO) {
+                    runCatching {
+                        fetchZipRangePreview(baseZipUrl, offset, csize, method, fileName)
+                    }.getOrNull()
+                }
+                if (_auditionVoiceId.value != voiceId) return@launch
+                if (wavFile == null || !wavFile.isFile || wavFile.length() < 64) {
+                    stopVoicePreview()
+                    return@launch
+                }
+                startPreviewPlayer(voiceId, MediaItem.fromUri(Uri.fromFile(wavFile)))
+            }
+            return true
+        }
+
+        startPreviewPlayer(voiceId, MediaItem.fromUri(previewUrl))
+        return true
+    }
+
+    private fun startPreviewPlayer(voiceId: String, mediaItem: MediaItem) {
+        previewPlayer?.release()
         val p = ExoPlayer.Builder(context).build().apply {
             addListener(
                 object : Player.Listener {
@@ -293,13 +338,82 @@ class SondyAudioPlayer(
                     }
                 },
             )
-            setMediaItem(MediaItem.fromUri(previewUrl))
+            setMediaItem(mediaItem)
             prepare()
             play()
         }
         previewPlayer = p
         _auditionVoiceId.value = voiceId
-        return true
+    }
+
+    private fun fetchZipRangePreview(
+        zipUrl: String,
+        localOffset: Long,
+        compSize: Int,
+        method: Int,
+        fileName: String,
+    ): File {
+        val dir = File(context.cacheDir, "voice_previews").apply { mkdirs() }
+        val target = File(dir, fileName)
+        if (target.isFile && target.length() >= 128) return target
+
+        val endByte = localOffset + 30L + 256L + compSize - 1L
+        val conn = (URL(zipUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("Range", "bytes=$localOffset-$endByte")
+            connectTimeout = 10_000
+            readTimeout = 15_000
+        }
+        val chunk = try {
+            val code = conn.responseCode
+            if (code != 200 && code != 206) error("HTTP $code")
+            conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+        if (chunk.size < 30 ||
+            chunk[0] != 0x50.toByte() ||
+            chunk[1] != 0x4B.toByte() ||
+            chunk[2] != 0x03.toByte() ||
+            chunk[3] != 0x04.toByte()
+        ) {
+            error("Invalid ZIP local header")
+        }
+        val nameLen = (chunk[26].toInt() and 0xFF) or ((chunk[27].toInt() and 0xFF) shl 8)
+        val extraLen = (chunk[28].toInt() and 0xFF) or ((chunk[29].toInt() and 0xFF) shl 8)
+        val dataStart = 30 + nameLen + extraLen
+        val dataEnd = (dataStart + compSize).coerceAtMost(chunk.size)
+        val compBytes = chunk.copyOfRange(dataStart, dataEnd)
+        val rawBytes = when (method) {
+            0 -> compBytes
+            8 -> {
+                val inflater = Inflater(true)
+                try {
+                    inflater.setInput(compBytes)
+                    val out = ByteArrayOutputStream(compSize * 2)
+                    val buf = ByteArray(8192)
+                    while (!inflater.finished()) {
+                        val n = inflater.inflate(buf)
+                        if (n <= 0) {
+                            if (inflater.needsInput() || inflater.needsDictionary()) break
+                        } else {
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    out.toByteArray()
+                } finally {
+                    inflater.end()
+                }
+            }
+            else -> error("Unsupported ZIP method $method")
+        }
+        val tmp = File(dir, "$fileName.tmp")
+        tmp.writeBytes(rawBytes)
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(rawBytes)
+            tmp.delete()
+        }
+        return target
     }
 
     fun playLocalSnippet(key: String, file: File): Boolean {
@@ -366,6 +480,8 @@ class SondyAudioPlayer(
     }
 
     fun stopVoicePreview() {
+        previewFetchJob?.cancel()
+        previewFetchJob = null
         previewPlayer?.release()
         previewPlayer = null
         _auditionVoiceId.value = null

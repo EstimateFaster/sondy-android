@@ -47,6 +47,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "narrator",
             tags = listOf("男声", "旁白", "叙事", "沉稳大气"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=14131577&csize=183276&method=8&name=longlangjiluan.wav",
             narratorEligible = true,
         ),
         VoiceCategorySpec(
@@ -58,6 +59,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "narrator",
             tags = listOf("男声", "旁白", "叙事", "沉稳有力"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=95180982&csize=196717&method=8&name=longyimuling.wav",
             narratorEligible = true,
         ),
         VoiceCategorySpec(
@@ -69,6 +71,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "narrator",
             tags = listOf("男声", "旁白", "叙事", "冷静沉稳"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=77963368&csize=254697&method=8&name=longrongtaolian.wav",
             narratorEligible = true,
         ),
         VoiceCategorySpec(
@@ -80,6 +83,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "narrator",
             tags = listOf("女声", "旁白", "叙事", "沉稳大气"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=43954235&csize=235994&method=8&name=longchengzhiyan.wav",
             narratorEligible = true,
         ),
         VoiceCategorySpec(
@@ -103,6 +107,7 @@ object VoicePool {
             ageGroup = "老年",
             tier = "narrator",
             tags = listOf("男声", "旁白", "老年", "浑厚沉稳"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=4354004&csize=321740&method=8&name=longlingzhixing.wav",
             narratorEligible = true,
         ),
 
@@ -116,6 +121,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "protagonist",
             tags = listOf("男声", "男主", "对白", "沉稳大气"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=155784972&csize=220714&method=8&name=longfengjinhe.wav",
             narratorEligible = true,
         ),
         VoiceCategorySpec(
@@ -127,6 +133,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "protagonist",
             tags = listOf("男声", "男主", "古风", "侠骨柔情"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=3779337&csize=216440&method=8&name=longjiquexue.wav",
         ),
         VoiceCategorySpec(
             category = "male_lead_magnetic",
@@ -137,6 +144,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "protagonist",
             tags = listOf("男声", "男主", "温润磁性"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=99922965&csize=200006&method=8&name=longsonglinwang.wav",
             narratorEligible = true,
         ),
         VoiceCategorySpec(
@@ -148,6 +156,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "protagonist",
             tags = listOf("男声", "男主", "温润", "深情"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=127330589&csize=185487&method=8&name=longyanzhihui.wav",
         ),
         VoiceCategorySpec(
             category = "male_lead_scholar",
@@ -158,6 +167,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "protagonist",
             tags = listOf("男声", "男主", "古风", "文雅书卷"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=16098841&csize=220723&method=8&name=longhexiaoxuan.wav",
         ),
         VoiceCategorySpec(
             category = "male_lead_youth",
@@ -168,6 +178,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "protagonist",
             tags = listOf("男声", "男主", "少年", "温润暖男"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=75576548&csize=154854&method=8&name=longlanxiaqing.wav",
         ),
 
         // ---- 女主（6） ----
@@ -180,6 +191,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "protagonist",
             tags = listOf("女声", "女主", "对白", "温柔坚韧"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=202217655&csize=220572&method=8&name=longyujunxuan.wav",
         ),
         VoiceCategorySpec(
             category = "female_lead_soft",
@@ -190,6 +202,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "protagonist",
             tags = listOf("女声", "女主", "温柔细腻"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=202438350&csize=225470&method=8&name=longxumoxiao.wav",
         ),
         VoiceCategorySpec(
             category = "female_lead_noble",
@@ -200,6 +213,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "protagonist",
             tags = listOf("女声", "女主", "端庄", "古风"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=32802833&csize=203981&method=8&name=longxueyuxia.wav",
         ),
         VoiceCategorySpec(
             category = "female_lead_cool",
@@ -210,6 +224,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "protagonist",
             tags = listOf("女声", "女主", "清冷", "古风"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=181009716&csize=243951&method=8&name=longshuangchexiao.wav",
         ),
         VoiceCategorySpec(
             category = "female_lead_mature",
@@ -220,6 +235,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "protagonist",
             tags = listOf("女声", "女主", "御姐", "成熟"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=206316966&csize=216517&method=8&name=longmohuiling.wav",
         ),
         VoiceCategorySpec(
             category = "female_lead_lively",
@@ -243,6 +259,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("男声", "男配", "爽朗利落"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=141528331&csize=119382&method=8&name=longyingsongliu.wav",
         ),
         VoiceCategorySpec(
             category = "male_support_gentle",
@@ -253,6 +270,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("男声", "男配", "知心", "温柔"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=104274682&csize=243895&method=8&name=longbaikehui.wav",
         ),
         VoiceCategorySpec(
             category = "male_support_wuxia",
@@ -263,6 +281,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("男声", "男配", "侠气", "武侠"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=196922083&csize=178263&method=8&name=longlianliusong.wav",
         ),
         VoiceCategorySpec(
             category = "male_support_calm",
@@ -273,6 +292,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("男声", "男配", "冷静沉稳"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=28033398&csize=248295&method=8&name=longyanfengying.wav",
         ),
         VoiceCategorySpec(
             category = "male_support_melancholy",
@@ -283,6 +303,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "supporting",
             tags = listOf("男声", "男配", "忧郁深沉"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=212973066&csize=130689&method=8&name=longlianchuanzhu.wav",
         ),
         VoiceCategorySpec(
             category = "male_support_humorous",
@@ -293,6 +314,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("男声", "男配", "搞笑", "逗趣"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=148121853&csize=150224&method=8&name=longyiqinhui.wav",
         ),
         VoiceCategorySpec(
             category = "male_passersby",
@@ -303,6 +325,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "minor",
             tags = listOf("男声", "龙套", "青年"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=186630542&csize=205368&method=8&name=longyingshuocan.wav",
         ),
         VoiceCategorySpec(
             category = "male_minor_middle",
@@ -313,6 +336,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "minor",
             tags = listOf("男声", "龙套", "中年"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=132367012&csize=139188&method=8&name=longliannirong.wav",
         ),
 
         // ---- 女配 / 龙套（8） ----
@@ -347,6 +371,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("女声", "女配", "温柔", "姐姐"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=89576641&csize=225126&method=8&name=longluanxuanling.wav",
         ),
         VoiceCategorySpec(
             category = "female_royal",
@@ -368,6 +393,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("女声", "女配", "凌厉", "武侠"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=208437439&csize=126280&method=8&name=longlianyunxia.wav",
         ),
         VoiceCategorySpec(
             category = "female_delicate",
@@ -378,6 +404,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("女声", "女配", "柔弱"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=46452608&csize=236099&method=8&name=longyuxiangzhi.wav",
         ),
         VoiceCategorySpec(
             category = "female_mature",
@@ -388,6 +415,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "supporting",
             tags = listOf("女声", "女配", "中年", "成熟沉稳"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=72435014&csize=196845&method=8&name=longyixuanjun.wav",
         ),
         VoiceCategorySpec(
             category = "female_passersby",
@@ -398,6 +426,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "minor",
             tags = listOf("女声", "龙套", "亲和"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=147530831&csize=202752&method=8&name=longlanghongmo.wav",
         ),
 
         // ---- 少年 / 少女 / 儿童（6） ----
@@ -443,6 +472,7 @@ object VoicePool {
             ageGroup = "少年",
             tier = "supporting",
             tags = listOf("男声", "少年", "自信从容"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=210167350&csize=139753&method=8&name=longmofengshuo.wav",
         ),
         VoiceCategorySpec(
             category = "female_teen",
@@ -453,6 +483,7 @@ object VoicePool {
             ageGroup = "少年",
             tier = "supporting",
             tags = listOf("女声", "少年", "清亮明朗"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=112122585&csize=231852&method=8&name=longhecherong.wav",
         ),
         VoiceCategorySpec(
             category = "female_teen_lively",
@@ -463,6 +494,7 @@ object VoicePool {
             ageGroup = "少年",
             tier = "supporting",
             tags = listOf("女声", "少年", "活泼灵动"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=144630252&csize=197190&method=8&name=longyixiangcheng.wav",
         ),
 
         // ---- 中年 / 威严 / 老年（6） ----
@@ -475,6 +507,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "supporting",
             tags = listOf("男声", "中年", "威严", "沉稳内敛"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=207601641&csize=243966&method=8&name=longlangmoyue.wav",
         ),
         VoiceCategorySpec(
             category = "male_emperor",
@@ -485,6 +518,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "supporting",
             tags = listOf("男声", "中年", "威严", "浑厚沉稳"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=143889738&csize=280085&method=8&name=longlanjunrui.wav",
         ),
         VoiceCategorySpec(
             category = "male_general",
@@ -495,6 +529,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "supporting",
             tags = listOf("男声", "中年", "威严", "侠气"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=181621558&csize=132842&method=8&name=longqingyanyun.wav",
         ),
         VoiceCategorySpec(
             category = "male_elder",
@@ -505,6 +540,7 @@ object VoicePool {
             ageGroup = "老年",
             tier = "supporting",
             tags = listOf("男声", "老年", "浑厚沉稳"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=118185052&csize=220957&method=8&name=longxintaofeng.wav",
         ),
         VoiceCategorySpec(
             category = "female_grandma",
@@ -515,6 +551,7 @@ object VoicePool {
             ageGroup = "老年",
             tier = "supporting",
             tags = listOf("女声", "老年", "慈祥"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=23281884&csize=251832&method=8&name=longyiqinghui.wav",
         ),
         VoiceCategorySpec(
             category = "male_uncle_dialect",
@@ -538,6 +575,7 @@ object VoicePool {
             ageGroup = "中年",
             tier = "supporting",
             tags = listOf("男声", "反派", "腹黑深沉"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=110805132&csize=161501&method=8&name=longchuanyingyue.wav",
         ),
         VoiceCategorySpec(
             category = "male_villain_arrogant",
@@ -548,6 +586,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("男声", "反派", "不屑倨傲"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=73393584&csize=105647&method=8&name=longtingheqing.wav",
         ),
         VoiceCategorySpec(
             category = "male_villain_sharp",
@@ -558,6 +597,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("男声", "反派", "犀利"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=49354182&csize=120250&method=8&name=longxilingxuan.wav",
         ),
         VoiceCategorySpec(
             category = "female_villain_ruthless",
@@ -568,6 +608,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("女声", "反派", "阴狠毒辣"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=69800725&csize=175935&method=8&name=longyiyulu.wav",
         ),
         VoiceCategorySpec(
             category = "female_villain_dominant",
@@ -578,6 +619,7 @@ object VoicePool {
             ageGroup = "青年",
             tier = "supporting",
             tags = listOf("女声", "反派", "强势霸气"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=120752510&csize=127141&method=8&name=longxuanchengdie.wav",
         ),
         VoiceCategorySpec(
             category = "special_mystic_elder",
@@ -588,6 +630,7 @@ object VoicePool {
             ageGroup = "老年",
             tier = "supporting",
             tags = listOf("女声", "老年", "特色", "神秘术士"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=126559319&csize=211972&method=8&name=longyuhongche.wav",
         ),
         VoiceCategorySpec(
             category = "special_opera_elder",
@@ -598,6 +641,7 @@ object VoicePool {
             ageGroup = "老年",
             tier = "supporting",
             tags = listOf("男声", "老年", "特色", "戏腔"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=213687678&csize=194566&method=8&name=longchengtaolian.wav",
         ),
         VoiceCategorySpec(
             category = "special_eerie",
@@ -608,6 +652,7 @@ object VoicePool {
             ageGroup = "少年",
             tier = "supporting",
             tags = listOf("女声", "反派", "特色", "惊悚"),
+            previewUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/files/6a4b3c2d1e0f9016.zip#offset=122805558&csize=148286&method=8&name=longlanbaixian.wav",
         ),
     )
 

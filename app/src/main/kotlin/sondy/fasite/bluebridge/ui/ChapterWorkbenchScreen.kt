@@ -119,10 +119,11 @@ fun ChapterWorkbenchScreen(
                 .filter { it.isNotEmpty() }
         }
         val filteredSegments = remember(workbench.segments, activeFilter) {
+            val nonBlank = workbench.segments.filter { it.text.isNotBlank() }
             when (activeFilter) {
-                SegmentFilter.ALL -> workbench.segments
-                SegmentFilter.DIALOGUE -> workbench.segments.filter { it.kind == "dialogue" }
-                SegmentFilter.NARRATION -> workbench.segments.filter { it.kind == "narration" }
+                SegmentFilter.ALL -> nonBlank
+                SegmentFilter.DIALOGUE -> nonBlank.filter { it.kind == "dialogue" }
+                SegmentFilter.NARRATION -> nonBlank.filter { it.kind == "narration" }
             }
         }
 

@@ -60,4 +60,33 @@ class TextSanitizerTest {
         val cleaned = TextSanitizer.sanitizeChapter(prose)
         assertEquals(prose, cleaned)
     }
+
+    @Test
+    fun stripsExtendedPlatformAdsObfuscatedDomainsAndPagination() {
+        val dirty = """
+            本书由知轩藏书整理制作，TXT下载精校版
+            小主，这个章节后面还有哦，请点击下一页继续阅读，后面更精彩！
+            w w w . b i q u g e . c o m
+            (1/2)
+            感谢书友大大的打赏和月票支持！
+            风吹过竹林，石阶上落满碎影。
+            上一章 返回目录 下一章
+            附：【本作品来自互联网，本人不做任何负责】
+        """.trimIndent()
+
+        val cleaned = TextSanitizer.sanitizeChapter(dirty)
+        assertEquals("风吹过竹林，石阶上落满碎影。", cleaned)
+    }
+
+    @Test
+    fun all54VoicesHaveDirectAlibabaCloudHttpsPreviewUrls() {
+        assertEquals(54, VoicePool.ALL.size)
+        for (spec in VoicePool.ALL) {
+            val url = spec.previewUrl
+            assertTrue(
+                "Missing HTTPS previewUrl for ${spec.voiceId}",
+                !url.isNullOrBlank() && url.startsWith("https://"),
+            )
+        }
+    }
 }

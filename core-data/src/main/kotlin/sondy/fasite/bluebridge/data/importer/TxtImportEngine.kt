@@ -55,6 +55,26 @@ object TxtImportEngine {
         """^\s*(?:第\s*[零一二三四五六七八九十百千万两0-9]+\s*[章节回卷部篇集].*|(?i:chapter)\s+\d+.*|[0-9]{1,3}\s*[.、]\s*\S.*)$""",
     )
 
+    private val IMPORT_AD_URL_REGEX = Regex(
+        """(?:https?://\S+|(?:www|m)\.[a-z0-9-]+\.[a-z]{2,}|\b[a-z0-9-]{2,}\.(?:com|cn|net|org|cc|la|vip|icu|top|xyz|tv|tw|hk|info)\b)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val IMPORT_SITE_AD_REGEX = Regex(
+        """(?:笔趣阁|新笔趣阁|笔趣看|顶点小说|飘天文学|笔下文学|铅笔小说|奇书网|知轩藏书|宝书网|炫书网|书包网|久久小说|九桃小说|完本神站|八一中文|UU看书|起点中文网|纵横中文网|晋江文学城|飞卢小说|七猫免费|番茄小说|番茄免费|书旗小说|红袖添香|潇湘书院|TXT下载|txt小说|全本下载|精校版|校对版|手打版|请记住本书首发域名|本书首发|最新章节请访问|手机用户请浏览|无弹窗小说|全文免费阅读|一秒记住|天才一秒记住|记住本站|收藏本站|永久地址|最新网址|备用网址|本章未完.*下一页|点击下一页继续阅读|小主，这个章节后面还有哦|后面更精彩|本章尚未结束|喜欢.{1,20}请大家收藏|更新速度全网最快|扫码关注|微信公众号|本书由.{1,24}(?:整理|制作|下载|收集)|附：?【?本作品来自互联网|版权归原作者所有|仅供试阅|请支持正版|正版订阅|章节报错|返回书页|上一章.*下一章)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val IMPORT_DECORATIVE_REGEX = Regex("""^[\s=\-*~_+#/\\<>|·•●○■□◆◇★☆▲△※—─━…]{4,}$""")
+
+    private fun isObviousAdLine(trimmed: String): Boolean {
+        if (trimmed.isEmpty()) return false
+        if (IMPORT_DECORATIVE_REGEX.matches(trimmed)) return true
+        if (IMPORT_AD_URL_REGEX.containsMatchIn(trimmed)) return true
+        if (IMPORT_SITE_AD_REGEX.containsMatchIn(trimmed)) return true
+        return false
+    }
+
     private const val MAX_HEADING_LENGTH = 44
     private const val DEFAULT_CHUNK_CHARS = 2600
     private const val MAX_FILE_BYTES = 64L * 1024L * 1024L // 64 MB safety guard
@@ -218,6 +238,9 @@ object TxtImportEngine {
                         isFirstLine = false
                     }
                     val trimmed = line.replace(Regex("[\u200B-\u200F\u2060\uFEFF\u00AD\u3000]"), " ").trim()
+                    if (isObviousAdLine(trimmed)) {
+                        continue
+                    }
                     val isHeading = trimmed.isNotEmpty() &&
                         trimmed.length <= MAX_HEADING_LENGTH &&
                         CHAPTER_HEADING_REGEX.matches(trimmed)

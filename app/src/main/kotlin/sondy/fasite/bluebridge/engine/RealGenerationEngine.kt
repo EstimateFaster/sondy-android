@@ -390,8 +390,14 @@ class RealGenerationEngine(
             ?: storage.chapterIrFile(ownerId, bookId, chapterId).takeIf { it.isFile }
         val ir = irFile?.let { runCatching { ChapterIR.fromJson(it.readText(Charsets.UTF_8)) }.getOrNull() }
 
+        val hasSpokenContentRegex = Regex("""[\p{IsHan}A-Za-z0-9]""")
         val segments = if (ir != null) {
-            ir.segments.mapIndexed { idx, seg ->
+            ir.segments
+                .filter { seg ->
+                    val trimmed = seg.renderText.trim()
+                    trimmed.isNotEmpty() && hasSpokenContentRegex.containsMatchIn(trimmed)
+                }
+                .mapIndexed { idx, seg ->
                 val isNarration = singleNarratorMode || seg.kind == "narration"
                 val charRec = if (!isNarration && seg.speakerId.startsWith("c")) registry.get(seg.speakerId) else null
                 val speakerName = if (isNarration) "旁白" else (charRec?.canonicalName ?: "角色 ${seg.speakerId}")
@@ -424,7 +430,7 @@ class RealGenerationEngine(
                     voiceId = voiceId,
                     voiceLabel = voiceLabel,
                     emotion = seg.emotion,
-                    text = seg.renderText,
+                    text = seg.renderText.trim(),
                     cachedAudioPath = cachedAudio,
                 )
             }

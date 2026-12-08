@@ -51,6 +51,8 @@ private enum class ChapterPickMode(val label: String) {
 fun BookDetailScreen(
     item: BookWithChapters?,
     roles: List<RoleBindingEntity>,
+    voices: List<VoiceDto> = emptyList(),
+    auditionVoiceId: String? = null,
     chapterArtifacts: Map<String, ChapterArtifactEntity> = emptyMap(),
     chapterLiveProgress: Map<String, ChapterLiveProgress> = emptyMap(),
     playerState: PlayerUiState,
@@ -58,12 +60,16 @@ fun BookDetailScreen(
     onBack: () -> Unit,
     onOpenGenerating: (String) -> Unit,
     onOpenChapterWorkbench: (bookId: String, chapterId: String) -> Unit = { _, _ -> },
+    onSmartListen: (bookId: String, chapterId: String?) -> Unit = { _, _ -> },
     onStartChapters: (bookId: String, chapterIds: List<String>) -> Unit = { _, _ -> },
     onPauseTask: (String) -> Unit = {},
     onResumeTask: (String) -> Unit = {},
     onPlayChapter: (String, String?) -> Unit,
     onRetryChapter: (String, String) -> Unit,
     onOpenRoles: (String) -> Unit,
+    onUpdateNarrationMode: (String, NarrationMode) -> Unit = { _, _ -> },
+    onAssignNarrator: (String, VoiceDto) -> Unit = { _, _ -> },
+    onToggleVoiceAudition: (VoiceDto) -> Unit = {},
     onRandomizeCover: (String) -> Unit,
     onImportCoverImage: (Uri) -> Unit,
     onRenameBook: (String, String) -> Unit,
@@ -74,12 +80,15 @@ fun BookDetailScreen(
     val type = SondyTheme.typography
     var showMakeSheet by remember { mutableStateOf(false) }
     var showCoverSheet by remember { mutableStateOf(false) }
+    var showVoiceStyleSheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showRenameSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var chapterMenuTarget by remember { mutableStateOf<ChapterEntity?>(null) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var reverseOrder by remember { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) onImportCoverImage(uri)
@@ -128,12 +137,15 @@ fun BookDetailScreen(
             taskState != TaskState.COMPLETED &&
             taskState != TaskState.CANCELLED
 
-        val filteredChapters = remember(item.chapters, searchQuery) {
+        val filteredChapters = remember(item.chapters, searchQuery, reverseOrder) {
             val q = searchQuery.trim()
-            if (q.isEmpty()) item.chapters else item.chapters.filter {
+            val base = if (q.isEmpty()) item.chapters else item.chapters.filter {
                 it.title.contains(q, ignoreCase = true) || it.orderIndex.toString().contains(q)
             }
+            if (reverseOrder) base.reversed() else base
         }
+        val currentMode = runCatching { NarrationMode.valueOf(item.book.narrationMode) }
+            .getOrDefault(NarrationMode.MULTI_ROLE)
 
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -141,15 +153,15 @@ fun BookDetailScreen(
                 start = SondyDimens.PagePad,
                 end = SondyDimens.PagePad,
                 top = 10.dp,
-                bottom = if (hasMiniPlayer) 108.dp else 40.dp,
+                bottom = if (hasMiniPlayer) 24.dp else 20.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // 1. Calm Editorial Hero
+            // 1. Tomato-Audio Inspired Clean Editorial Hero
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
                     SondyBookCover(
@@ -157,20 +169,20 @@ fun BookDetailScreen(
                         author = item.book.author,
                         cover = item.coverSpec,
                         modifier = Modifier
-                            .width(106.dp)
+                            .width(102.dp)
                             .clickable { showCoverSheet = true },
                     )
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(top = 4.dp),
+                            .padding(top = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = item.book.title,
                             fontFamily = type.serifFamily,
-                            fontSize = 24.sp,
-                            lineHeight = 31.sp,
+                            fontSize = 23.sp,
+                            lineHeight = 30.sp,
                             fontWeight = FontWeight.Medium,
                             color = colors.ink,
                             maxLines = 2,
@@ -181,13 +193,38 @@ fun BookDetailScreen(
                             style = type.sub,
                             color = colors.ink3,
                         )
+                        // Quick Voice & Narration Style Pill (replaces heavy pre-import config)
+                        Surface(
+                            onClick = { showVoiceStyleSheet = true },
+                            shape = CircleShape,
+                            color = colors.surface,
+                            border = BorderStroke(1.dp, colors.line),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                SondyIcon(SondyIconName.Mic, size = 13.dp, tint = colors.accent)
+                                Text(
+                                    text = (if (currentMode == NarrationMode.MULTI_ROLE) "多角色" else "单人") +
+                                        " · " + item.book.narratorVoiceName.substringBefore(" ·").ifBlank { "默认旁白" },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                SondyIcon(SondyIconName.Chevron, size = 12.dp, tint = colors.ink4)
+                            }
+                        }
                         val statusLine: Pair<String, Color>? = when {
-                            isRunning -> "正在制作" to colors.accent
+                            isRunning -> "正在后台准备音频" to colors.accent
                             taskState == TaskState.WAITING_QUOTA -> "等待额度恢复" to colors.ochre
                             taskState == TaskState.PAUSED -> "已暂停 · 已完成 ${item.doneCount} 章" to colors.ink3
-                            allDone -> "全部已完成" to colors.ok
-                            item.doneCount > 0 -> "已完成 ${item.doneCount} / ${item.totalCount} 章" to colors.ink2
-                            else -> null
+                            allDone -> "全书已就绪，随时可听" to colors.ok
+                            item.doneCount > 0 -> "已就绪 ${item.doneCount} / ${item.totalCount} 章" to colors.ink2
+                            else -> "点下方「立即听书」自动边做边听" to colors.ink3
                         }
                         if (statusLine != null) {
                             Row(
@@ -211,11 +248,10 @@ fun BookDetailScreen(
                 }
             }
 
-            // 2. Single Focused Action Band
-            item {
-                if (isRunning && task != null) {
+            // 2. Calm Inline Preparing Strip (only while actively generating)
+            if (isRunning && task != null) {
+                item {
                     Surface(
-                        onClick = { onOpenGenerating(item.book.bookId) },
                         shape = RoundedCornerShape(18.dp),
                         color = colors.surface,
                         border = BorderStroke(1.dp, colors.line),
@@ -235,67 +271,50 @@ fun BookDetailScreen(
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(16.dp),
                                 )
-                                Text(
-                                    text = activeLive?.stageLabel ?: "正在制作 · ${task.completedChapters}/${task.totalChapters} 章",
-                                    style = type.sub.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = "暂停",
-                                    style = type.caption.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink3,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { onPauseTask(task.taskId) }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (item.doneCount == 0) {
+                                            "正在准备第 ${minOf(task.completedChapters + 1, item.totalCount)} 章 · 好了自动播放"
+                                        } else {
+                                            "后台制作中 · 已完成 ${task.completedChapters}/${task.totalChapters} 章"
+                                        },
+                                        style = type.sub.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val liveHint = activeLive?.stageLabel
+                                    if (!liveHint.isNullOrBlank()) {
+                                        Text(
+                                            text = liveHint,
+                                            style = type.caption,
+                                            color = colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = { onPauseTask(task.taskId) },
+                                    shape = CircleShape,
+                                    color = colors.paper2,
+                                ) {
+                                    Text(
+                                        text = "暂停",
+                                        style = type.caption.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.ink2,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
                             }
                             LinearProgressIndicator(
-                                progress = { (task.progressFraction ?: 0.06f).coerceIn(0.06f, 1f) },
+                                progress = { (task.progressFraction ?: 0.08f).coerceIn(0.08f, 1f) },
                                 color = colors.accent,
                                 trackColor = colors.paper2,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(3.dp)
                                     .clip(CircleShape),
-                            )
-                        }
-                    }
-                } else if (item.doneCount == 0) {
-                    SondyButton(
-                        text = "制作有声书",
-                        icon = SondyIconName.Headphones,
-                        style = ButtonStyle.PRIMARY,
-                        onClick = { showMakeSheet = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        SondyButton(
-                            text = if (item.book.lastListenedChapterId != null) "继续收听" else "开始收听",
-                            icon = SondyIconName.Play,
-                            style = ButtonStyle.PRIMARY,
-                            onClick = { onPlayChapter(item.book.bookId, null) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (!allDone) {
-                            SondyButton(
-                                text = "制作更多",
-                                style = ButtonStyle.SOFT,
-                                onClick = { showMakeSheet = true },
-                            )
-                        } else {
-                            SondyButton(
-                                text = "导出",
-                                icon = SondyIconName.Download,
-                                style = ButtonStyle.SOFT,
-                                onClick = { showExportSheet = true },
                             )
                         }
                     }
@@ -392,18 +411,36 @@ fun BookDetailScreen(
                             Text("目录", style = type.head, color = colors.ink)
                             Text("${item.totalCount} 章", style = type.caption, color = colors.ink3)
                         }
-                        IconButton(
-                            onClick = {
-                                searchOpen = !searchOpen
-                                if (!searchOpen) searchQuery = ""
-                            },
-                            modifier = Modifier.size(34.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            SondyIcon(
-                                if (searchOpen) SondyIconName.Close else SondyIconName.Search,
-                                size = 18.dp,
-                                tint = colors.ink3,
-                            )
+                            Surface(
+                                onClick = { reverseOrder = !reverseOrder },
+                                shape = CircleShape,
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.line),
+                            ) {
+                                Text(
+                                    text = if (reverseOrder) "倒序" else "正序",
+                                    fontSize = 11.5.sp,
+                                    color = colors.ink2,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    searchOpen = !searchOpen
+                                    if (!searchOpen) searchQuery = ""
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                SondyIcon(
+                                    if (searchOpen) SondyIconName.Close else SondyIconName.Search,
+                                    size = 18.dp,
+                                    tint = colors.ink3,
+                                )
+                            }
                         }
                     }
                     if (searchOpen) {
@@ -419,7 +456,7 @@ fun BookDetailScreen(
                 }
             }
 
-            // 6. Minimalist Chapter Directory
+            // 6. Tomato-Audio Direct-Listen Chapter Directory
             items(filteredChapters, key = { it.chapterId }) { ch ->
                 val isPlayingThis = playerState.bookId == item.book.bookId && playerState.chapterId == ch.chapterId
                 ChapterListRow(
@@ -428,13 +465,294 @@ fun BookDetailScreen(
                     liveProgress = chapterLiveProgress[ch.chapterId],
                     isCurrent = isPlayingThis,
                     isPlaying = isPlayingThis && playerState.isPlaying,
-                    onOpenChapter = { onOpenChapterWorkbench(item.book.bookId, ch.chapterId) },
-                    onPlay = { onPlayChapter(item.book.bookId, ch.chapterId) },
-                    onRetry = {
-                        if (task != null) onRetryChapter(task.taskId, ch.chapterId)
-                        else onStartChapters(item.book.bookId, listOf(ch.chapterId))
+                    onTapRow = {
+                        if (ch.state == "DONE") {
+                            onPlayChapter(item.book.bookId, ch.chapterId)
+                        } else if (ch.state == "FAILED") {
+                            if (task != null) onRetryChapter(task.taskId, ch.chapterId)
+                            else onSmartListen(item.book.bookId, ch.chapterId)
+                        } else {
+                            onSmartListen(item.book.bookId, ch.chapterId)
+                        }
                     },
+                    onOpenMenu = { chapterMenuTarget = ch },
                 )
+            }
+        }
+
+        // Sticky Tomato-Audio Bottom Action Bar
+        Surface(
+            color = colors.paper,
+            shadowElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                HorizontalDivider(color = colors.line)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(
+                            start = SondyDimens.PagePad,
+                            end = SondyDimens.PagePad,
+                            top = 12.dp,
+                            bottom = if (hasMiniPlayer) 80.dp else 14.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // Left quick action: Export (if ready) or Roles
+                    Surface(
+                        onClick = {
+                            if (item.doneCount > 0) showExportSheet = true else showVoiceStyleSheet = true
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.line),
+                        modifier = Modifier.height(50.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SondyIcon(
+                                name = if (item.doneCount > 0) SondyIconName.Download else SondyIconName.Mic,
+                                size = 17.dp,
+                                tint = colors.ink2,
+                            )
+                            Text(
+                                text = if (item.doneCount > 0) "导出" else "声音",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.ink2,
+                            )
+                        }
+                    }
+
+                    // Primary Lazy-Mode CTA
+                    when {
+                        item.doneCount > 0 -> {
+                            SondyButton(
+                                text = if (item.book.lastListenedChapterId != null) "继续收听" else "立即听书",
+                                icon = SondyIconName.Play,
+                                style = ButtonStyle.ACCENT,
+                                height = 50.dp,
+                                onClick = { onPlayChapter(item.book.bookId, null) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!allDone && !isRunning) {
+                                SondyButton(
+                                    text = "续做",
+                                    style = ButtonStyle.SOFT,
+                                    height = 50.dp,
+                                    onClick = {
+                                        val nextPending = item.chapters.firstOrNull { it.state != "DONE" && it.state != "EXCLUDED" }
+                                        if (nextPending != null) {
+                                            onSmartListen(item.book.bookId, nextPending.chapterId)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        isRunning && task != null -> {
+                            SondyButton(
+                                text = "正在准备第 1 章…",
+                                style = ButtonStyle.PRIMARY,
+                                loading = true,
+                                height = 50.dp,
+                                onClick = { onOpenGenerating(item.book.bookId) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        else -> {
+                            SondyButton(
+                                text = "立即听书",
+                                icon = SondyIconName.Play,
+                                style = ButtonStyle.ACCENT,
+                                height = 50.dp,
+                                onClick = { onSmartListen(item.book.bookId, null) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Chapter Optional Action Sheet (tucks Studio/Workbench neatly away from casual tapping)
+        val menuChap = chapterMenuTarget
+        if (menuChap != null) {
+            ModalBottomSheet(
+                onDismissRequest = { chapterMenuTarget = null },
+                containerColor = colors.surface2,
+                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = "第 ${menuChap.orderIndex} 章 · ${menuChap.title}",
+                        fontFamily = type.serifFamily,
+                        fontSize = 19.sp,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (menuChap.state == "DONE") {
+                        SondyRow(
+                            title = "立即播放本章",
+                            icon = SondyIconName.Play,
+                            onClick = {
+                                chapterMenuTarget = null
+                                onPlayChapter(item.book.bookId, menuChap.chapterId)
+                            },
+                        )
+                    } else {
+                        SondyRow(
+                            title = "开始制作并自动播放",
+                            icon = SondyIconName.Headphones,
+                            onClick = {
+                                chapterMenuTarget = null
+                                onSmartListen(item.book.bookId, menuChap.chapterId)
+                            },
+                        )
+                    }
+                    SondyRow(
+                        title = "查看原文与微调配音",
+                        icon = SondyIconName.Edit,
+                        subtitle = "可选高级功能：查看对白、调整角色或情绪",
+                        onClick = {
+                            chapterMenuTarget = null
+                            onOpenChapterWorkbench(item.book.bookId, menuChap.chapterId)
+                        },
+                    )
+                    if (menuChap.state == "DONE" || menuChap.state == "FAILED") {
+                        SondyRow(
+                            title = "重新制作本章",
+                            icon = SondyIconName.Refresh,
+                            onClick = {
+                                chapterMenuTarget = null
+                                if (task != null) onRetryChapter(task.taskId, menuChap.chapterId)
+                                else onStartChapters(item.book.bookId, listOf(menuChap.chapterId))
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
+        // Quick Voice & Narration Style Sheet (with live voice audition!)
+        if (showVoiceStyleSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showVoiceStyleSheet = false },
+                containerColor = colors.surface2,
+                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 520.dp)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("演播风格与旁白", fontFamily = type.serifFamily, fontSize = 21.sp, color = colors.ink)
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.paper2,
+                        border = BorderStroke(1.dp, colors.line),
+                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                    ) {
+                        Row(modifier = Modifier.fillMaxSize().padding(3.dp)) {
+                            listOf(
+                                NarrationMode.MULTI_ROLE to "多角色演绎",
+                                NarrationMode.SINGLE_NARRATOR to "单人朗读",
+                            ).forEach { (m, label) ->
+                                val active = currentMode == m
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(if (active) colors.ink else Color.Transparent)
+                                        .clickable { onUpdateNarrationMode(item.book.bookId, m) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (active) colors.paper else colors.ink2,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text("选择旁白音色（点右侧试听）", style = type.caption, color = colors.ink3)
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val narratorVoices = voices.sortedByDescending { it.narratorEligible }
+                        items(narratorVoices, key = { it.voiceId }) { voice ->
+                            val selected = voice.providerVoiceId == item.book.narratorVoiceId ||
+                                voice.voiceId == item.book.narratorVoiceId
+                            val playing = auditionVoiceId == voice.voiceId
+                            val hasPreview = !voice.previewUrl.isNullOrBlank()
+                            Surface(
+                                onClick = {
+                                    onAssignNarrator(item.book.bookId, voice)
+                                    showVoiceStyleSheet = false
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) colors.accentSoft else colors.surface,
+                                border = BorderStroke(1.dp, if (selected) colors.accent else colors.line),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(voice.name, style = type.head.copy(fontSize = 14.5.sp), color = colors.ink)
+                                        Text(
+                                            voice.tags.filterNot { it.contains('_') }.joinToString(" · ").ifBlank { voice.locale },
+                                            style = type.caption,
+                                            color = colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (hasPreview) {
+                                        Surface(
+                                            onClick = { onToggleVoiceAudition(voice) },
+                                            shape = CircleShape,
+                                            color = if (playing) colors.accent else colors.paper2,
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (playing) {
+                                                    AudioEqualizerBars(color = colors.accentInk)
+                                                } else {
+                                                    SondyIcon(SondyIconName.Play, size = 14.dp, tint = colors.ink)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (selected) {
+                                        SondyIcon(SondyIconName.Check, size = 17.dp, tint = colors.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -887,9 +1205,8 @@ private fun ChapterListRow(
     liveProgress: ChapterLiveProgress?,
     isCurrent: Boolean,
     isPlaying: Boolean,
-    onOpenChapter: () -> Unit,
-    onPlay: () -> Unit,
-    onRetry: () -> Unit,
+    onTapRow: () -> Unit,
+    onOpenMenu: () -> Unit,
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
@@ -900,8 +1217,8 @@ private fun ChapterListRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 64.dp)
-                .clickable(onClick = onOpenChapter)
-                .padding(vertical = 12.dp),
+                .clickable(onClick = onTapRow)
+                .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -925,17 +1242,15 @@ private fun ChapterListRow(
                 )
                 val (subText, subColor) = when {
                     liveProgress != null -> liveProgress.stageLabel to colors.accent
-                    chapter.state == "GENERATING" -> "正在制作 · ${chapter.progressPercent}%" to colors.accent
+                    chapter.state == "GENERATING" -> "正在准备音频 · ${chapter.progressPercent}%" to colors.accent
                     chapter.state == "DONE" -> {
                         val dur = formatDurationMs(chapter.durationMs)
-                        val label = if (isPlaying) "$dur · 正在播放" else dur
+                        val label = if (isPlaying) "$dur · 正在播放" else "$dur · 点击收听"
                         label to (if (isCurrent) colors.accent else colors.ink3)
                     }
                     chapter.state == "FAILED" ->
-                        (chapter.errorMessage?.take(42) ?: "制作中断") to colors.danger
-                    artifact?.parseStatus == "DONE" ->
-                        "剧本已就绪 · ${formatCharCount(chapter.charCount)}" to colors.ink3
-                    else -> formatCharCount(chapter.charCount) to colors.ink4
+                        (chapter.errorMessage?.take(36) ?: "准备中断，点击重试") to colors.danger
+                    else -> "${formatCharCount(chapter.charCount)} · 点击制作并收听" to colors.ink4
                 }
                 Text(
                     text = subText,
@@ -951,46 +1266,47 @@ private fun ChapterListRow(
                     CircularProgressIndicator(
                         color = colors.accent,
                         strokeWidth = 2.dp,
-                        modifier = Modifier
-                            .padding(end = 6.dp)
-                            .size(16.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
                 chapter.state == "DONE" -> {
-                    Surface(
-                        onClick = onPlay,
-                        shape = CircleShape,
-                        color = if (isCurrent) colors.accentSoft else colors.paper2,
-                        modifier = Modifier.size(34.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(if (isCurrent) colors.accentSoft else colors.paper2),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            SondyIcon(
-                                name = if (isPlaying) SondyIconName.Pause else SondyIconName.Play,
-                                size = 14.dp,
-                                tint = if (isCurrent) colors.accent else colors.ink,
-                            )
-                        }
+                        SondyIcon(
+                            name = if (isPlaying) SondyIconName.Pause else SondyIconName.Play,
+                            size = 13.dp,
+                            tint = if (isCurrent) colors.accent else colors.ink2,
+                        )
                     }
                 }
                 chapter.state == "FAILED" -> {
-                    Surface(
-                        onClick = onRetry,
-                        shape = CircleShape,
-                        color = colors.dangerSoft,
-                        modifier = Modifier.size(34.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(colors.dangerSoft),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            SondyIcon(SondyIconName.Refresh, size = 14.dp, tint = colors.danger)
-                        }
+                        SondyIcon(SondyIconName.Refresh, size = 13.dp, tint = colors.danger)
                     }
                 }
-                else -> {
-                    SondyIcon(
-                        name = SondyIconName.Chevron,
-                        size = 15.dp,
-                        tint = colors.ink4,
-                    )
-                }
+            }
+
+            // Generous 40dp touch target for optional chapter actions (including Workbench)
+            IconButton(
+                onClick = onOpenMenu,
+                modifier = Modifier.size(40.dp),
+            ) {
+                SondyIcon(
+                    name = SondyIconName.More,
+                    size = 16.dp,
+                    tint = colors.ink4,
+                )
             }
         }
         HorizontalDivider(color = colors.line)
@@ -1370,7 +1686,8 @@ fun CreateConfirmScreen(
                 }
             }
 
-            if (!uiState.builtinGenerationEnabled && !BuildConfig.ENABLE_DEBUG_TOOLS) {
+            val usingCustomModels = (llm?.isBuiltin == false) && (tts?.isBuiltin == false)
+            if (!uiState.builtinGenerationEnabled && !usingCustomModels && !BuildConfig.ENABLE_DEBUG_TOOLS) {
                 item {
                     Surface(shape = RoundedCornerShape(16.dp), color = colors.paper2) {
                         Row(
@@ -1380,7 +1697,7 @@ fun CreateConfirmScreen(
                         ) {
                             SondyIcon(SondyIconName.Info, size = 18.dp, tint = colors.ink2)
                             Text(
-                                text = "核心生成引擎当前未开放，确认后将先保存作品与章节到本地书库。",
+                                text = "内置音频服务暂未开启，确认后将先保存作品到书库；也可在设置中配置自定义引擎。",
                                 style = type.caption,
                                 color = colors.ink2,
                             )

@@ -132,13 +132,16 @@ data class SondyUiState(
     val canCustomModels: Boolean
         get() = subscription?.entitlements?.canUseCustomModels == true
 
-    val activeTaskBook: BookWithChapters?
-        get() = books.firstOrNull { b ->
+    val activeTaskBooks: List<BookWithChapters>
+        get() = books.filter { b ->
             val st = b.latestTask?.taskState
             st == TaskState.QUEUED.name || st == TaskState.RUNNING.name ||
                 st == TaskState.PAUSED.name || st == TaskState.WAITING_QUOTA.name ||
                 st == TaskState.WAITING_NETWORK.name || st == TaskState.FAILED.name
         }
+
+    val activeTaskBook: BookWithChapters?
+        get() = activeTaskBooks.firstOrNull()
 
     /**
      * Custom-ordered books for the Library screen only.
@@ -192,6 +195,8 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
     @Volatile
     private var appLinkExchangeInFlight: Boolean = false
     private var lastForegroundSyncMs: Long = 0L
+    @Volatile
+    private var pendingAutoPlay: Pair<String, String>? = null
 
     init {
         app.audioPlayer.connect()
@@ -332,6 +337,20 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 }
                 if (openWb != null) {
                     refreshChapterWorkbenchSilently(openWb.bookId, openWb.chapterId)
+                }
+                val autoTarget = pendingAutoPlay
+                if (autoTarget != null) {
+                    val (targetBookId, targetChapterId) = autoTarget
+                    val readyBook = local.books.firstOrNull { it.book.bookId == targetBookId }
+                    val readyChapter = readyBook?.chapters?.firstOrNull { it.chapterId == targetChapterId }
+                    if (readyChapter?.state == "DONE" && app.storage.isPlayableAudioFile(readyChapter.audioPath)) {
+                        pendingAutoPlay = null
+                        if (playBookChapter(targetBookId, targetChapterId)) {
+                            showToast("第 ${readyChapter.orderIndex} 章已就绪，开始播放")
+                        }
+                    } else if (readyChapter?.state == "FAILED") {
+                        pendingAutoPlay = null
+                    }
                 }
             }
         }
@@ -606,6 +625,13 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 it.provider.equals("qwen_tts", ignoreCase = true) ||
                     it.providerVoiceId.startsWith("qwen-audio-", ignoreCase = true) ||
                     it.providerVoiceId.startsWith("long", ignoreCase = true)
+            }.map { dto ->
+                if (!dto.previewUrl.isNullOrBlank()) {
+                    dto
+                } else {
+                    val fallbackUrl = sondy.fasite.bluebridge.coreengine.VoicePool.BY_VOICE_ID[dto.providerVoiceId]?.previewUrl
+                    if (fallbackUrl != null) dto.copy(previewUrl = fallbackUrl) else dto
+                }
             }
             val effectiveVoices = when {
                 remoteQwen.isNotEmpty() -> remoteQwen
@@ -1095,6 +1121,157 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
     }
 
     // --- TXT Import, Draft Editing & Generation Engine ---
+
+    /**
+     * One-tap zero-friction TXT import: parses, auto-splits if needed, persists directly to Room,
+     * and returns the new bookId so the user lands straight on the Book Detail screen.
+     */
+    fun importTxtDirectly(
+        context: Context,
+        uri: Uri,
+        charsetOption: TxtCharsetOption = TxtCharsetOption.AUTO,
+        onBookCreated: (String) -> Unit,
+        onEncodingFailure: (String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val ownerId = _uiState.value.activeOwnerId
+        if (ownerId.isBlank()) {
+            onError("请先登录账号")
+            return
+        }
+        showToast("正在导入小说…")
+        viewModelScope.launch {
+            try {
+                val createdBookId = withContext(Dispatchers.IO) {
+                    val name = resolveFileName(context, uri) ?: "novel.txt"
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("无法读取所选文件")
+                    val rawResult = stream.use { input ->
+                        TxtImportEngine.importFromStream(input, name, ownerId, app.storage, charsetOption)
+                    }
+                    val finalChapters = if (rawResult.needsManualSplitHint) {
+                        TxtImportEngine.autoSplitByParagraphs(File(rawResult.sourcePath))
+                    } else {
+                        rawResult.chapters
+                    }
+                    val defaultVoice = _uiState.value.voices.firstOrNull { it.narratorEligible }
+                        ?: _uiState.value.voices.firstOrNull()
+                    val narratorVoiceId = defaultVoice?.providerVoiceId?.ifBlank { defaultVoice.voiceId }
+                        ?: sondy.fasite.bluebridge.coreengine.VoicePool.NARRATOR_VOICE_ID
+                    val narratorVoiceName = defaultVoice?.name ?: "朗霁 · 沉稳男旁白"
+                    val cover = CoverGenerator.pickCover(rawResult.suggestedTitle, 0)
+                    val now = System.currentTimeMillis()
+                    val bookId = rawResult.bookId
+                    val bookEntity = BookEntity(
+                        bookId = bookId,
+                        ownerId = ownerId,
+                        title = rawResult.suggestedTitle.ifBlank { "未命名作品" },
+                        author = "",
+                        sourcePath = rawResult.sourcePath,
+                        sourceSha256 = rawResult.sourceSha256,
+                        coverType = cover.type.name,
+                        coverSeed = cover.seed,
+                        coverStyle = cover.style.name,
+                        coverImagePath = cover.imagePath,
+                        narrationMode = NarrationMode.MULTI_ROLE.name,
+                        narratorVoiceId = narratorVoiceId,
+                        narratorVoiceName = narratorVoiceName,
+                        charCount = finalChapters.sumOf { it.charCount },
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                    val chapterEntities = finalChapters.map { ch ->
+                        ChapterEntity(
+                            chapterId = "${bookId}_ch_${ch.orderIndex}",
+                            bookId = bookId,
+                            ownerId = ownerId,
+                            orderIndex = ch.orderIndex,
+                            title = ch.title,
+                            startCharOffset = ch.startCharOffset,
+                            endCharOffset = ch.endCharOffset,
+                            charCount = ch.charCount,
+                            state = "PENDING",
+                        )
+                    }
+                    app.database.bookDao().upsertBook(bookEntity)
+                    app.database.chapterDao().upsertChapters(chapterEntities)
+                    bookId
+                }
+                showToast("导入成功，点「立即听书」即可收听")
+                onBookCreated(createdBookId)
+            } catch (e: sondy.fasite.bluebridge.data.importer.TxtImportException) {
+                if (e.isEncodingFailure) {
+                    onEncodingFailure(e.message ?: "无法自动识别文件编码，请手动选择编码")
+                } else {
+                    onError(e.message ?: "导入失败")
+                }
+            } catch (e: Exception) {
+                onError(e.message ?: "读取文件失败")
+            }
+        }
+    }
+
+    /**
+     * Lazy-mode one-tap listen:
+     * - If target chapter (or resume / first chapter) is already DONE, plays it immediately.
+     * - Otherwise starts generating a smart batch (target + next 4 pending chapters) and
+     *   automatically begins playback as soon as the target chapter finishes.
+     */
+    fun startSmartListen(
+        bookId: String,
+        targetChapterId: String? = null,
+        onPlayNow: () -> Unit = {},
+    ) {
+        val item = _uiState.value.books.firstOrNull { it.book.bookId == bookId } ?: return
+        val target = when {
+            targetChapterId != null -> item.chapters.firstOrNull { it.chapterId == targetChapterId }
+            item.book.lastListenedChapterId != null -> item.chapters.firstOrNull { it.chapterId == item.book.lastListenedChapterId }
+            else -> item.chapters.firstOrNull()
+        } ?: item.chapters.firstOrNull() ?: return
+
+        if (target.state == "DONE" && app.storage.isPlayableAudioFile(target.audioPath)) {
+            pendingAutoPlay = null
+            if (playBookChapter(bookId, target.chapterId)) {
+                onPlayNow()
+            }
+            return
+        }
+
+        val startIdx = item.chapters.indexOfFirst { it.chapterId == target.chapterId }.coerceAtLeast(0)
+        val batch = item.chapters
+            .drop(startIdx)
+            .filter { it.state != "DONE" && it.state != "EXCLUDED" }
+            .take(5)
+            .map { it.chapterId }
+            .ifEmpty { listOf(target.chapterId) }
+
+        pendingAutoPlay = bookId to target.chapterId
+        startCustomGeneration(
+            bookId = bookId,
+            chapterIds = batch,
+            mode = GenerationRunMode.FULL,
+            forceReparse = false,
+            onStarted = {
+                showToast("正在准备第 ${target.orderIndex} 章，完成后自动播放")
+            },
+        )
+    }
+
+    fun updateBookNarrationMode(bookId: String, mode: NarrationMode) {
+        val ownerId = _uiState.value.activeOwnerId
+        val item = _uiState.value.books.firstOrNull { it.book.bookId == bookId } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.bookDao().upsertBook(
+                item.book.copy(
+                    narrationMode = mode.name,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+            withContext(Dispatchers.Main) {
+                showToast(if (mode == NarrationMode.MULTI_ROLE) "已切换为多角色演绎" else "已切换为单人朗读")
+            }
+        }
+    }
 
     fun importTxtUri(
         context: Context,

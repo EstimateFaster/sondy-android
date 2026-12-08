@@ -103,7 +103,7 @@ fun HomeScreen(
             start = SondyDimens.PagePad,
             end = SondyDimens.PagePad,
             top = 12.dp,
-            bottom = 116.dp,
+            bottom = if (playerState.hasActiveTrack) 172.dp else 116.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
@@ -361,18 +361,20 @@ fun HomeScreen(
             return@LazyColumn
         }
 
-        // Section 1: Active Task Ink Card (only when an active/failed task exists)
-        val activeBook = uiState.activeTaskBook
-        if (activeBook != null && activeBook.latestTask != null) {
-            item {
-                HomeTaskInkCard(
-                    item = activeBook,
-                    isOffline = uiState.isOffline,
-                    serverClock = serverClock,
-                    onClick = { onOpenGenerating(activeBook.book.bookId) },
-                    onPause = { onPauseTask(activeBook.latestTask.taskId) },
-                    onResume = { onResumeTask(activeBook.latestTask.taskId) },
-                )
+        // Section 1: Active Task Ink Cards (supports multi-book parallel generation)
+        val activeBooks = uiState.activeTaskBooks
+        if (activeBooks.isNotEmpty()) {
+            items(activeBooks, key = { "active_${it.book.bookId}" }) { activeBook ->
+                if (activeBook.latestTask != null) {
+                    HomeTaskInkCard(
+                        item = activeBook,
+                        isOffline = uiState.isOffline,
+                        serverClock = serverClock,
+                        onClick = { onOpenBook(activeBook.book.bookId) },
+                        onPause = { onPauseTask(activeBook.latestTask.taskId) },
+                        onResume = { onResumeTask(activeBook.latestTask.taskId) },
+                    )
+                }
             }
         }
 
@@ -624,7 +626,7 @@ private fun HomeTaskInkCard(
                         TaskState.FAILED -> "可重试"
                         TaskState.WAITING_QUOTA -> serverClock.formatResetLabel(task.eligibleAt ?: task.nextRecoveryAt)
                         TaskState.PAUSED -> "可随时继续"
-                        else -> if (task.engineType == "MOCK") "调试引擎" else ""
+                        else -> "后台准备中"
                     }
                     if (rightHint.isNotBlank()) {
                         Text(text = rightHint, style = type.caption, color = colors.panelInk2)

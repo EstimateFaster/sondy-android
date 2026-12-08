@@ -146,8 +146,7 @@ fun GeneratingTaskScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${task.totalChapters} 章 · ${task.llmProfileName} / ${task.ttsProfileName}" +
-                                        if (task.engineType == "MOCK") " · MOCK" else "",
+                                    text = "共 ${task.totalChapters} 章 · 已完成 ${task.completedChapters} 章",
                                     style = type.caption,
                                     color = colors.panelInk2,
                                     maxLines = 1,
@@ -393,61 +392,7 @@ fun GeneratingTaskScreen(
                 }
             }
 
-            // 4-Stage Connected Stepper
-            if (state != TaskState.COMPLETED) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GenerationStage.entries.forEach { st ->
-                            val isDone = st.stepIndex < stage.stepIndex
-                            val isActive = st == stage
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                isDone -> colors.accent
-                                                isActive && state == TaskState.FAILED -> colors.danger
-                                                isActive -> colors.accentSoft
-                                                else -> Color.Transparent
-                                            },
-                                        )
-                                        .border(
-                                            1.5.dp,
-                                            when {
-                                                isDone || isActive -> colors.accent
-                                                else -> colors.line2
-                                            },
-                                            CircleShape,
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (isDone) {
-                                        SondyIcon(SondyIconName.Check, size = 11.dp, tint = colors.accentInk)
-                                    } else if (isActive) {
-                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(colors.accent))
-                                    }
-                                }
-                                Text(
-                                    text = st.displayLabel,
-                                    style = type.caption.copy(fontSize = 11.5.sp),
-                                    color = if (isDone || isActive) colors.ink else colors.ink3,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            // Keep progress view calm and free of technical multi-stage stepper jargon
 
             if (roles.isNotEmpty()) {
                 item {
@@ -634,6 +579,9 @@ fun FullPlayerScreen(
     onSelectSpeed: (Float) -> Unit,
     onSelectSleepTimer: (Int?) -> Unit,
     onSelectQueueChapter: (String) -> Unit,
+    allBookChapters: List<sondy.fasite.bluebridge.data.db.ChapterEntity> = emptyList(),
+    onOpenRoles: (String) -> Unit = {},
+    onSmartListenChapter: (bookId: String, chapterId: String) -> Unit = { _, _ -> },
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
@@ -790,14 +738,26 @@ fun FullPlayerScreen(
                 )
             }
 
-            // Book & Chapter Metadata
-            Text(
-                text = "《${playerState.bookTitle}》",
-                style = type.sub,
-                color = colors.ink3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // Book & Chapter Metadata (book title tappable to open Book Detail)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = playerState.bookId != null) {
+                        playerState.bookId?.let(onOpenBook)
+                    }
+                    .padding(vertical = 2.dp),
+            ) {
+                Text(
+                    text = "《${playerState.bookTitle}》",
+                    style = type.sub,
+                    color = colors.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                SondyIcon(SondyIconName.Chevron, size = 13.dp, tint = colors.ink4)
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 text = "第 ${playerState.chapterIndex} 章 · ${playerState.chapterTitle}",
@@ -913,11 +873,18 @@ fun FullPlayerScreen(
 
             Spacer(Modifier.height(18.dp))
 
-            // Secondary Pills (Speed, Sleep Timer, Chapter Queue)
+            // Tomato-Audio Style 4-Action Bottom Toolbar (Directory, Speed, Sleep Timer, Voices)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                PlayerSecondaryPill(
+                    icon = SondyIconName.Queue,
+                    label = "目录",
+                    active = false,
+                    onClick = { showQueueSheet = true },
+                )
                 PlayerSecondaryPill(
                     icon = SondyIconName.Speed,
                     label = "${playerState.speed}×",
@@ -927,16 +894,18 @@ fun FullPlayerScreen(
                 val sleepSec = playerState.sleepTimerRemainingSec
                 PlayerSecondaryPill(
                     icon = SondyIconName.Timer,
-                    label = if (sleepSec != null) "${(sleepSec + 59) / 60} 分钟" else "睡眠定时",
+                    label = if (sleepSec != null) "${(sleepSec + 59) / 60}分" else "定时",
                     active = sleepSec != null,
                     onClick = { showSleepSheet = true },
                 )
-                PlayerSecondaryPill(
-                    icon = SondyIconName.Queue,
-                    label = "章节",
-                    active = false,
-                    onClick = { showQueueSheet = true },
-                )
+                if (playerState.bookId != null) {
+                    PlayerSecondaryPill(
+                        icon = SondyIconName.Users,
+                        label = "角色",
+                        active = false,
+                        onClick = { onOpenRoles(playerState.bookId) },
+                    )
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -1025,6 +994,8 @@ fun FullPlayerScreen(
     }
 
     if (showQueueSheet) {
+        val displayChapters = allBookChapters.ifEmpty { playerState.queue }
+        val playableIds = remember(playerState.queue) { playerState.queue.map { it.chapterId }.toSet() }
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
             containerColor = colors.surface2,
@@ -1033,40 +1004,60 @@ fun FullPlayerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 500.dp)
+                    .heightIn(max = 520.dp)
                     .navigationBarsPadding()
                     .padding(horizontal = 22.dp, vertical = 12.dp),
             ) {
-                Text("章节队列", fontFamily = type.serifFamily, fontSize = 21.sp, color = colors.ink)
-                Text("《${playerState.bookTitle}》 · ${playerState.queue.size} 章可播放", style = type.caption, color = colors.ink3)
+                Text("目录", fontFamily = type.serifFamily, fontSize = 21.sp, color = colors.ink)
+                Text(
+                    "《${playerState.bookTitle}》 · 已就绪 ${playerState.queue.size} / ${displayChapters.size} 章",
+                    style = type.caption,
+                    color = colors.ink3,
+                )
                 Spacer(Modifier.height(12.dp))
                 LazyColumn(modifier = Modifier.weight(1f)) {
-                    items(playerState.queue, key = { it.chapterId }) { ch ->
+                    items(displayChapters, key = { it.chapterId }) { ch ->
                         val active = ch.chapterId == playerState.chapterId
+                        val isPlayable = ch.chapterId in playableIds || ch.state == "DONE"
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onSelectQueueChapter(ch.chapterId)
+                                    if (isPlayable) {
+                                        onSelectQueueChapter(ch.chapterId)
+                                    } else {
+                                        playerState.bookId?.let { bId ->
+                                            onSmartListenChapter(bId, ch.chapterId)
+                                        }
+                                    }
                                     showQueueSheet = false
                                 }
                                 .padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(ch.orderIndex.toString().padStart(2, '0'), style = type.mono, color = if (active) colors.accent else colors.ink4)
+                            Text(
+                                ch.orderIndex.toString().padStart(2, '0'),
+                                style = type.mono,
+                                color = if (active) colors.accent else colors.ink4,
+                            )
                             Text(
                                 text = ch.title,
                                 style = type.body,
-                                color = if (active) colors.accent else colors.ink,
+                                color = when {
+                                    active -> colors.accent
+                                    isPlayable -> colors.ink
+                                    else -> colors.ink3
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (active && playerState.isPlaying) {
-                                AudioEqualizerBars()
-                            } else {
-                                Text(formatDurationMs(ch.durationMs), style = type.mono, color = colors.ink3)
+                            when {
+                                active && playerState.isPlaying -> AudioEqualizerBars()
+                                isPlayable -> Text(formatDurationMs(ch.durationMs), style = type.mono, color = colors.ink3)
+                                ch.state == "GENERATING" -> Text("准备中", style = type.caption, color = colors.accent)
+                                else -> Text("点此制作", style = type.caption, color = colors.ink4)
                             }
                         }
                         HorizontalDivider(color = colors.line)

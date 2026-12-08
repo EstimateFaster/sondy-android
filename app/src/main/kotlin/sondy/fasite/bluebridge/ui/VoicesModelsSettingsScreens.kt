@@ -163,7 +163,7 @@ fun VoicesScreen(
                                 }
                             }
                             Text(
-                                text = voice.tags.joinToString(" · ").ifBlank { voice.locale },
+                                text = voice.tags.filterNot { it.contains('_') }.joinToString(" · ").ifBlank { voice.locale },
                                 style = type.caption,
                                 color = colors.ink3,
                                 maxLines = 1,
@@ -213,9 +213,11 @@ fun BookRolesScreen(
     item: BookWithChapters?,
     roles: List<RoleBindingEntity>,
     voices: List<VoiceDto>,
+    auditionVoiceId: String? = null,
     onBack: () -> Unit,
     onAssignNarrator: (VoiceDto) -> Unit,
     onAssignRole: (String, String, VoiceDto) -> Unit,
+    onToggleVoiceAudition: (VoiceDto) -> Unit = {},
     onOpenVoicesLibrary: () -> Unit,
 ) {
     val colors = SondyTheme.colors
@@ -313,6 +315,8 @@ fun BookRolesScreen(
                     Spacer(Modifier.height(12.dp))
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(voices, key = { it.voiceId }) { voice ->
+                            val playing = auditionVoiceId == voice.voiceId
+                            val hasPreview = !voice.previewUrl.isNullOrBlank()
                             Surface(
                                 onClick = {
                                     if (target.first == null) onAssignNarrator(voice) else onAssignRole(target.first!!, target.second, voice)
@@ -320,12 +324,38 @@ fun BookRolesScreen(
                                 },
                                 shape = RoundedCornerShape(14.dp),
                                 color = colors.surface,
-                                border = BorderStroke(1.dp, colors.line),
+                                border = BorderStroke(1.dp, if (playing) colors.accent else colors.line),
                             ) {
-                                Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(voice.name, style = type.head.copy(fontSize = 15.sp), color = colors.ink)
-                                        Text(voice.tags.joinToString(" · ").ifBlank { voice.locale }, style = type.caption, color = colors.ink3)
+                                        Text(
+                                            voice.tags.filterNot { it.contains('_') }.joinToString(" · ").ifBlank { voice.locale },
+                                            style = type.caption,
+                                            color = colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (hasPreview) {
+                                        Surface(
+                                            onClick = { onToggleVoiceAudition(voice) },
+                                            shape = CircleShape,
+                                            color = if (playing) colors.accent else colors.paper2,
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (playing) {
+                                                    AudioEqualizerBars(color = colors.accentInk)
+                                                } else {
+                                                    SondyIcon(SondyIconName.Play, size = 14.dp, tint = colors.ink)
+                                                }
+                                            }
+                                        }
                                     }
                                     SondyIcon(SondyIconName.Chevron, size = 16.dp, tint = colors.ink4)
                                 }
@@ -734,6 +764,7 @@ fun SettingsScreen(
     onDeleteAllBooks: () -> Unit,
     onCheckUpdates: ((sondy.fasite.bluebridge.network.AppUpdateInfo?, String?) -> Unit) -> Unit,
     onOpenDownloadUrl: (String) -> Unit,
+    onOpenModels: () -> Unit = {},
     onOpenRedeem: () -> Unit,
     onOpenAbout: () -> Unit = {},
     onOpenPrivacy: () -> Unit = {},
@@ -804,6 +835,21 @@ fun SettingsScreen(
                         danger = true,
                         enabled = uiState.books.isNotEmpty(),
                         onClick = { showDeleteAllConfirm = true },
+                    )
+                }
+            }
+
+            // Advanced Engine (Custom Models tucked cleanly here for power users)
+            item {
+                Column {
+                    Text("高级", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalDivider(color = colors.line)
+                    SondyRow(
+                        title = "自定义模型与语音引擎",
+                        icon = SondyIconName.Model,
+                        subtitle = "可选：接入自有 API Key",
+                        onClick = onOpenModels,
                     )
                 }
             }
