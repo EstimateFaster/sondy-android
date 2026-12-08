@@ -255,7 +255,7 @@ class FishTtsClient(
             }.toString()
             else -> buildJsonObject {
                 put("text", unit.ttsText)
-                val resolvedRef = overrideVoiceId ?: VoicePool.resolveFishVoiceId(unit.voiceId)
+                val resolvedRef = overrideVoiceId ?: unit.voiceId.ifBlank { VoicePool.resolveFishVoiceId(unit.voiceId) }
                 if (resolvedRef.isNotBlank()) put("reference_id", resolvedRef)
                 put("format", "mp3")
                 put("mp3_bitrate", 64)

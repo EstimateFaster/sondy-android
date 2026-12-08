@@ -84,12 +84,12 @@ class SegmenterAndProtocolTest {
     }
 
     @Test
-    fun voicePoolHasExact63StoryForgeCategoriesAndFallbackMapping() {
-        assertEquals(63, VoicePool.ALL.size)
-        assertEquals(62, VoicePool.CHARACTER_CATEGORIES.size)
-        assertEquals("59cb5986671546eaa6ca8ae6f29f6d22", VoicePool.NARRATOR_VOICE_ID)
-        assertEquals(63, VoicePool.ALL.map { it.voiceId }.toSet().size)
-        assertEquals(1.15f, VoicePool.speedFor("male_brother"))
+    fun voicePoolHasExact54QwenCategoriesAndFallbackMapping() {
+        assertEquals(54, VoicePool.ALL.size)
+        assertEquals(53, VoicePool.CHARACTER_CATEGORIES.size)
+        assertEquals("qwen-audio-3.0-tts-flash-longlangjiluan", VoicePool.NARRATOR_VOICE_ID)
+        assertEquals(54, VoicePool.ALL.map { it.voiceId }.toSet().size)
+        assertTrue(VoicePool.isValidCategory("male_brother")) // legacy Story Forge category maps cleanly
         assertTrue(VoicePool.isValidCategory(VoicePool.fallbackCategory("female", "protagonist")))
         assertTrue(VoicePool.isValidCategory(VoicePool.fallbackCategory("male", "minor")))
     }
