@@ -66,6 +66,20 @@ class CustomModelConnectionTester(
             }
             CustomModelKind.TTS -> {
                 when (adapter) {
+                    "qwen" -> {
+                        val endpoint = when {
+                            base.endsWith("/SpeechSynthesizer") -> base
+                            base.endsWith("/api/v1") -> "$base/services/audio/tts/SpeechSynthesizer"
+                            base.endsWith("/services/audio/tts") -> "$base/SpeechSynthesizer"
+                            else -> "$base/api/v1/services/audio/tts/SpeechSynthesizer"
+                        }
+                        val effectiveModel = modelName.ifBlank { "qwen-audio-3.0-tts-flash" }
+                        val payload =
+                            """{"model":"$effectiveModel","input":{"text":"测试","voice":"longanfengyue","format":"mp3","sample_rate":24000}}"""
+                        Request.Builder()
+                            .url(endpoint)
+                            .post(payload.toRequestBody(JSON_TYPE))
+                    }
                     "openai" -> {
                         val payload = """{"model":"${modelName.ifBlank { "tts-1" }}","voice":"alloy","input":"你好"}"""
                         Request.Builder()

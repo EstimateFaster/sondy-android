@@ -357,20 +357,33 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 ),
             )
         }
-        if (dao.getProfilesByKind(ownerId, "TTS").none { it.isBuiltin }) {
+        val existingBuiltinTts = dao.getProfilesByKind(ownerId, "TTS").firstOrNull { it.isBuiltin }
+        val targetTtsModel = _uiState.value.appConfig?.defaultModels?.tts
+            ?.takeIf { it.isNotBlank() && !it.contains("fish", ignoreCase = true) }
+            ?: "qwen-audio-3.0-tts-flash"
+        if (existingBuiltinTts == null) {
             dao.upsertProfile(
                 ModelProfileEntity(
                     profileId = "${ownerId}_builtin_tts",
                     ownerId = ownerId,
                     kind = "TTS",
-                    name = "Fish Audio",
+                    name = "千问语音",
                     baseUrl = BuildConfig.CLOUD_BASE_URL,
-                    modelName = _uiState.value.appConfig?.defaultModels?.tts?.ifBlank { "tts-fish-audio" } ?: "tts-fish-audio",
+                    modelName = targetTtsModel,
                     adapter = "builtin",
                     isBuiltin = true,
                     tested = true,
                     selected = true,
                     createdAt = now,
+                ),
+            )
+        } else if (existingBuiltinTts.name.contains("Fish", ignoreCase = true) ||
+            existingBuiltinTts.modelName.contains("fish", ignoreCase = true)
+        ) {
+            dao.upsertProfile(
+                existingBuiltinTts.copy(
+                    name = "千问语音",
+                    modelName = targetTtsModel,
                 ),
             )
         }
@@ -588,18 +601,45 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
 
             val networkDown = listOf(metaRes, cfgRes).all { it is ApiResult.Failure && it.isNetworkError }
             val voicesSuccess = voicesRes as? ApiResult.Success
+            val remoteEnabled = voicesSuccess?.data?.items?.filter { it.enabled }?.sortedBy { it.sortOrder }.orEmpty()
+            val remoteQwen = remoteEnabled.filter {
+                it.provider.equals("qwen_tts", ignoreCase = true) ||
+                    it.providerVoiceId.startsWith("qwen-audio-", ignoreCase = true) ||
+                    it.providerVoiceId.startsWith("long", ignoreCase = true)
+            }
+            val effectiveVoices = when {
+                remoteQwen.isNotEmpty() -> remoteQwen
+                _uiState.value.voices.isNotEmpty() -> _uiState.value.voices
+                else -> builtinQwenVoiceDtos()
+            }
             _uiState.update { st ->
                 st.copy(
                     isOffline = networkDown,
                     meta = (metaRes as? ApiResult.Success)?.data ?: st.meta,
                     appConfig = (cfgRes as? ApiResult.Success)?.data ?: st.appConfig,
-                    voices = voicesSuccess?.data?.items?.filter { it.enabled }
-                        ?.sortedBy { it.sortOrder } ?: st.voices,
-                    voicesNextCursor = if (voicesSuccess != null) voicesSuccess.data.nextCursor else st.voicesNextCursor,
+                    voices = effectiveVoices,
+                    voicesNextCursor = if (remoteQwen.isNotEmpty() && voicesSuccess != null) voicesSuccess.data.nextCursor else null,
                 )
             }
         }
     }
+
+    private fun builtinQwenVoiceDtos(): List<VoiceDto> =
+        sondy.fasite.bluebridge.coreengine.VoicePool.ALL.mapIndexed { idx, spec ->
+            VoiceDto(
+                voiceId = "voi_qw_${spec.category}",
+                name = spec.displayName,
+                provider = sondy.fasite.bluebridge.coreengine.VoicePool.PROVIDER_ID,
+                providerVoiceId = spec.voiceId,
+                locale = "zh-CN",
+                tags = (listOf(spec.category) + spec.tags).distinct(),
+                previewUrl = spec.previewUrl,
+                narratorEligible = spec.narratorEligible,
+                autoMatchEligible = spec.category != sondy.fasite.bluebridge.coreengine.VoicePool.NARRATOR_CATEGORY,
+                sortOrder = 200 + idx,
+                enabled = true,
+            )
+        }
 
     fun loadMoreVoices() {
         val cursor = _uiState.value.voicesNextCursor
@@ -1308,7 +1348,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 ttsProfileRef = ModelProfileRef(
                     profileId = tts?.profileId ?: "builtin-tts",
                     isBuiltin = tts?.isBuiltin ?: true,
-                    displayName = tts?.name ?: "Fish Audio",
+                    displayName = tts?.name ?: "千问语音",
                 ),
                 voicePolicyRef = _uiState.value.appConfig?.defaultVoicePolicy ?: "auto_match",
                 configRevision = _uiState.value.appConfig?.configVersion ?: 0,
@@ -1377,7 +1417,7 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                 ttsProfileRef = ModelProfileRef(
                     profileId = tts?.profileId ?: "builtin-tts",
                     isBuiltin = tts?.isBuiltin ?: true,
-                    displayName = tts?.name ?: "Fish Audio",
+                    displayName = tts?.name ?: "千问语音",
                 ),
                 voicePolicyRef = _uiState.value.appConfig?.defaultVoicePolicy ?: "auto_match",
                 configRevision = _uiState.value.appConfig?.configVersion ?: 0,

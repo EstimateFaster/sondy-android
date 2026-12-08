@@ -31,13 +31,13 @@ class CompilerAndRegistryTest {
         assertEquals(c1, mergedInto)
         assertEquals(c1, reg.resolve("黑衣剑客"))
 
-        // Manual override has highest priority
+        // Manual override has highest priority (legacy category auto-canonicalizes to Qwen category)
         val overridden = reg.bindVoice(c1, "male_gentle_young")
         assertTrue(overridden.manualOverride)
-        assertEquals("male_gentle_young", reg.get(c1)!!.voiceCategory)
+        assertEquals("male_support_gentle", reg.get(c1)!!.voiceCategory)
         // Subsequent LLM re-register must NOT overwrite manual override
         reg.registerNew("t005", "林尘", "male", "protagonist", "male_lead_warm", emptyList(), chapterIndex = 3)
-        assertEquals("male_gentle_young", reg.get(c1)!!.voiceCategory)
+        assertEquals("male_support_gentle", reg.get(c1)!!.voiceCategory)
 
         // Prompt block strictly respects budget
         val block = reg.promptBlock(budgetChars = 80, recentIds = listOf(c2), chunkText = "林尘拔剑")

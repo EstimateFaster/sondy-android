@@ -29,7 +29,7 @@ class PlannerTtsAndAudioTest {
     fun renderPlannerMergesRespectsParagraphsAndComputesExactPauses() {
         val reg = CharacterRegistry()
         val c1 = reg.registerNew("t001", "张三", "male", "protagonist", "male_lead_serious", emptyList(), chapterIndex = 0)
-        val longDialogue = "这是一段非常非常长的台词，用于测试确定性切分而不是截断。".repeat(12)
+        val longDialogue = "这是一段非常非常长的台词，用于测试确定性切分而不是截断。".repeat(18)
         val segs = listOf(
             SegmentIR("s0001", "narration", "narr", "neutral", 0, 5, "夜色降临。", "夜色降临。"),
             SegmentIR("s0002", "narration", "narr", "neutral", 5, 11, "风声渐起。\n", "风声渐起。"),
@@ -50,7 +50,9 @@ class PlannerTtsAndAudioTest {
         // s0001 + s0002 merged into 1 narration unit (no paragraph break between them)
         assertEquals("夜色降临。风声渐起。", plan.units[0].text)
         assertEquals(RenderPlanner.PAUSE_NARRATION_TO_DIALOGUE_MS, plan.units[0].pauseAfterMs)
-        assertEquals("[angry] 住手！", plan.units[1].ttsText)
+        // Qwen keeps novel text 100% pure (zero bracket tags injected) and moves emotion to native instruction
+        assertEquals("住手！", plan.units[1].ttsText)
+        assertTrue(!plan.units[1].instruction.isNullOrBlank())
         assertEquals(RenderPlanner.PAUSE_DIALOGUE_TO_DIALOGUE_MS, plan.units[1].pauseAfterMs)
         assertEquals(RenderPlanner.PAUSE_FINAL_MS, plan.units.last().pauseAfterMs)
         // Oversized dialogue split deterministically without losing a single character
@@ -276,7 +278,7 @@ class PlannerTtsAndAudioTest {
             segments = listOf(seg),
             coverage = IrCoverage(5, 5, 0, 0, true),
         )
-        // Passing legacy Cloud DB PK "sf_narrator_male" must resolve to real 32-hex Fish reference_id
+        // Passing legacy Cloud DB PK "sf_narrator_male" must resolve to Qwen narrator voice ID
         val plan = RenderPlanner.buildPlan(ir, reg, narratorVoiceId = "sf_narrator_male")
         val single = RenderPlanner.buildSingleSegmentUnit(seg, reg, narratorVoiceId = "sf_narrator_male")!!
         assertEquals(VoicePool.NARRATOR_VOICE_ID, plan.units.first().voiceId)

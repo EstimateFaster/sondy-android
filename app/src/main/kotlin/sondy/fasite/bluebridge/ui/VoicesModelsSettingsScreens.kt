@@ -51,12 +51,13 @@ fun VoicesScreen(
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
-    val filterLabels = listOf("全部", "男声", "女声", "叙事", "对白", "旁白")
+    val filterLabels = listOf("全部", "旁白", "男声", "女声", "少年", "老年", "反派", "特色")
     var selectedFilter by remember { mutableStateOf("全部") }
 
     val filtered = remember(voices, selectedFilter) {
         if (selectedFilter == "全部") voices else voices.filter { v ->
             v.tags.any { it.contains(selectedFilter) } ||
+                v.name.contains(selectedFilter) ||
                 (selectedFilter == "旁白" && v.narratorEligible)
         }
     }
@@ -558,7 +559,7 @@ private fun ModelProfileEditorSheet(
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var baseUrl by remember { mutableStateOf(existing?.baseUrl.orEmpty()) }
     var modelName by remember { mutableStateOf(existing?.modelName.orEmpty()) }
-    var adapter by remember { mutableStateOf(existing?.adapter ?: if (kind == "LLM") "openai" else "fish") }
+    var adapter by remember { mutableStateOf(existing?.adapter ?: if (kind == "LLM") "openai" else "qwen") }
     var apiKey by remember { mutableStateOf("") } // Never echoes saved key
     var showKey by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
@@ -590,7 +591,7 @@ private fun ModelProfileEditorSheet(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("名称") },
-                placeholder = { Text(if (kind == "LLM") "例如：本地 Ollama" else "例如：自建 Fish Audio") },
+                placeholder = { Text(if (kind == "LLM") "例如：本地 Ollama" else "例如：阿里云百炼千问") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -614,7 +615,7 @@ private fun ModelProfileEditorSheet(
             } else {
                 Text("适配器", style = type.caption, color = colors.ink3)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("fish" to "Fish Audio", "openai" to "OpenAI TTS", "custom" to "自定义接口").forEach { (id, lbl) ->
+                    listOf("qwen" to "千问百炼", "openai" to "OpenAI TTS", "custom" to "自定义接口").forEach { (id, lbl) ->
                         val active = adapter == id
                         Surface(
                             onClick = { adapter = id },
@@ -626,6 +627,14 @@ private fun ModelProfileEditorSheet(
                         }
                     }
                 }
+                OutlinedTextField(
+                    value = modelName,
+                    onValueChange = { modelName = it },
+                    label = { Text("模型名称") },
+                    placeholder = { Text(if (adapter == "qwen") "例如：qwen-audio-3.0-tts-flash" else "例如：tts-1") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             OutlinedTextField(
                 value = apiKey,

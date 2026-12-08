@@ -1346,7 +1346,7 @@ fun CreateConfirmScreen(
                     SondyRow(
                         title = "语音合成 (TTS)",
                         icon = SondyIconName.Volume,
-                        value = tts?.name ?: "Fish Audio",
+                        value = tts?.name ?: "千问语音",
                         onClick = onOpenModels,
                     )
                 }

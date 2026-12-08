@@ -207,9 +207,10 @@ class CharacterRegistry(initialSnapshot: RegistrySnapshot = RegistrySnapshot()) 
             Triple(category.ifBlank { "custom" }, customVoiceId, customSpeed)
         } else {
             val trimmed = category.trim()
-            require(trimmed != VoicePool.NARRATOR_CATEGORY) { "Narrator category cannot be bound to a character" }
-            require(VoicePool.isValidCategory(trimmed)) { "Unknown voice category: $trimmed" }
-            Triple(trimmed, VoicePool.voiceIdFor(trimmed), VoicePool.speedFor(trimmed))
+            val canonical = VoicePool.canonicalCategory(trimmed)
+                ?: throw IllegalArgumentException("Unknown voice category: $trimmed")
+            require(canonical != VoicePool.NARRATOR_CATEGORY) { "Narrator category cannot be bound to a character" }
+            Triple(canonical, VoicePool.voiceIdFor(canonical), VoicePool.speedFor(canonical))
         }
         val updated = cur.copy(
             voiceCategory = resolvedCat,
@@ -442,11 +443,10 @@ class CharacterRegistry(initialSnapshot: RegistrySnapshot = RegistrySnapshot()) 
 
     private fun chooseVoiceLocked(gender: String, importance: String, requested: String?): VoiceChoice {
         val raw = requested?.trim().orEmpty()
-        val usable = raw.matches(Regex("[a-z0-9_]{1,64}")) &&
-            VoicePool.isValidCategory(raw) &&
-            raw != VoicePool.NARRATOR_CATEGORY
-        val base = if (usable) raw else VoicePool.fallbackCategory(gender, importance)
-        var reason = if (usable) "llm_category:$raw" else "fallback_invalid_category:${raw.ifEmpty { "<empty>" }}"
+        val canonical = if (raw.matches(Regex("[a-z0-9_]{1,64}"))) VoicePool.canonicalCategory(raw) else null
+        val usable = canonical != null && canonical != VoicePool.NARRATOR_CATEGORY
+        val base = if (usable) canonical!! else VoicePool.fallbackCategory(gender, importance)
+        var reason = if (usable) "llm_category:$base" else "fallback_invalid_category:${raw.ifEmpty { "<empty>" }}"
 
         val active = characters.values.filter { it.mergedInto == null }
         val protagCats = active.filter { it.importance == "protagonist" && it.locked }.map { it.voiceCategory }.toSet()

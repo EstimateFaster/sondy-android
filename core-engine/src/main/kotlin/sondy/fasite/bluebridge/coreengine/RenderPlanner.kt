@@ -8,12 +8,14 @@ import kotlinx.serialization.json.put
 
 /**
  * Deterministic render planner transforming [ChapterIR] + [CharacterRegistry] into
- * merged/split TTS [RenderUnit]s with pause timings and content-addressed cache keys.
+ * merged/split TTS [RenderUnit]s with pause timings, native Qwen expression controls,
+ * official DashScope billing character counts, and provider-isolated content-addressed cache keys.
  *
- * Inherited rules from Sondy Engine Lab `plan.py`:
+ * Rules:
  * - Merge adjacent non-whitespace segments sharing `(voiceId, speed, emotion, kind, speakerId)`
- *   up to 200 code points, NEVER crossing paragraph breaks (`\n`) or pause boundaries.
- * - Split oversized segments (> 200 code points) deterministically at sentence/clause punctuation
+ *   up to 360 code points (optimized for Qwen 3.0 TTS Flash 180 RPM throughput & natural prosody),
+ *   NEVER crossing paragraph breaks (`\n`) or pause boundaries.
+ * - Split oversized segments (> maxUnitChars) deterministically at sentence/clause punctuation
  *   (NEVER truncating text).
  * - Pause durations:
  *   - dialogue -> narration: 350ms
@@ -38,11 +40,13 @@ data class RenderUnit(
     val utf8Bytes: Int,
     val pauseAfterMs: Int,
     val cacheKey: String,
+    val instruction: String? = null,
+    val billingChars: Int = 0,
 )
 
 @Serializable
 data class ChapterRenderPlan(
-    val schema: String = "sondy.render_plan.v1",
+    val schema: String = "sondy.render_plan.v2",
     val bookId: String,
     val chapterIndex: Int,
     val chapterSha256: String,
@@ -51,11 +55,12 @@ data class ChapterRenderPlan(
     val units: List<RenderUnit>,
 ) {
     val totalUtf8Bytes: Int get() = units.sumOf { it.utf8Bytes }
+    val totalBillingChars: Int get() = units.sumOf { if (it.billingChars > 0) it.billingChars else RenderPlanner.qwenBillingChars(it.text) }
 
     fun toJson(): String = PlanJson.encodeToString(this)
 
     companion object {
-        const val TTS_PROTOCOL_VERSION = "fish_http_mp3_64k_v1"
+        const val TTS_PROTOCOL_VERSION = "qwen_http_sse_mp3_44k_v2"
         private val PlanJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
         fun fromJson(raw: String): ChapterRenderPlan = PlanJson.decodeFromString(raw)
     }
@@ -63,7 +68,7 @@ data class ChapterRenderPlan(
 
 object RenderPlanner {
 
-    const val MAX_UNIT_CHARS = 200
+    const val MAX_UNIT_CHARS = 360
     const val PAUSE_DIALOGUE_TO_NARRATION_MS = 350
     const val PAUSE_NARRATION_TO_NARRATION_MS = 700
     const val PAUSE_DIALOGUE_TO_DIALOGUE_MS = 250
@@ -71,6 +76,22 @@ object RenderPlanner {
     const val PAUSE_FINAL_MS = 300
 
     private val SPLIT_PUNCT = setOf('。', '！', '？', '!', '?', '…', '；', ';', '，', ',', '、', '：', ':')
+
+    /**
+     * Official Alibaba Cloud Model Studio `qwen-audio-3.0-tts-flash` billing character counter:
+     * - Each CJK Unified Ideograph (Simplified/Traditional/Kanji/Hanja) = 2 billing characters
+     * - Every other Unicode code point (Latin, digits, punctuation, spaces, kana, hangul) = 1 billing character
+     */
+    fun qwenBillingChars(text: String): Int {
+        var total = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            total += if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) 2 else 1
+            i += Character.charCount(cp)
+        }
+        return total
+    }
 
     fun pauseBetween(prevKind: String, nextKind: String): Int = when {
         prevKind == "dialogue" && nextKind == "narration" -> PAUSE_DIALOGUE_TO_NARRATION_MS
@@ -80,6 +101,10 @@ object RenderPlanner {
         else -> PAUSE_NARRATION_TO_NARRATION_MS
     }
 
+    /**
+     * Provider-, model-, voice-, emotion-, instruction-, and prosody-isolated cache key
+     * preventing any accidental reuse of legacy Fish Audio or mismatched-parameter cache entries.
+     */
     fun computeCacheKey(
         text: String,
         emotion: String,
@@ -87,14 +112,22 @@ object RenderPlanner {
         speed: Float?,
         model: String,
         protocol: String = ChapterRenderPlan.TTS_PROTOCOL_VERSION,
+        provider: String = VoicePool.PROVIDER_ID,
+        instruction: String? = null,
+        rate: Float = 1.0f,
+        pitch: Float = 1.0f,
     ): String {
         val canonical = buildJsonObject {
-            put("text", text.trim())
-            put("emotion", emotion)
-            put("voice_id", voiceId)
-            put("speed", speed?.let { "%.3f".format(java.util.Locale.US, it) } ?: "null")
-            put("model", model)
+            put("provider", provider)
             put("protocol", protocol)
+            put("model", model)
+            put("voice_id", voiceId)
+            put("emotion", emotion)
+            put("instruction", instruction ?: "")
+            put("speed", speed?.let { "%.3f".format(java.util.Locale.US, it) } ?: "null")
+            put("rate", "%.2f".format(java.util.Locale.US, rate))
+            put("pitch", "%.2f".format(java.util.Locale.US, pitch))
+            put("text", text.trim())
         }.toString()
         return SourceIngest.sha256Hex(canonical.toByteArray(Charsets.UTF_8))
     }
@@ -104,8 +137,9 @@ object RenderPlanner {
         registry: CharacterRegistry,
         narratorVoiceId: String = VoicePool.NARRATOR_VOICE_ID,
         singleNarratorMode: Boolean = false,
-        ttsModel: String = FishTtsClient.DEFAULT_MODEL,
+        ttsModel: String = QwenTtsClient.DEFAULT_MODEL,
         maxUnitChars: Int = MAX_UNIT_CHARS,
+        ttsProvider: String = VoicePool.PROVIDER_ID,
     ): ChapterRenderPlan {
         data class RawPiece(
             val segId: String,
@@ -119,7 +153,7 @@ object RenderPlanner {
             val endsParagraph: Boolean,
         )
 
-        val safeNarratorVoiceId = VoicePool.resolveFishVoiceId(narratorVoiceId)
+        val safeNarratorVoiceId = VoicePool.resolveQwenVoiceId(narratorVoiceId, VoicePool.NARRATOR_VOICE_ID)
         val pieces = mutableListOf<RawPiece>()
         for (seg in ir.segments) {
             val clean = seg.renderText.trim()
@@ -138,9 +172,13 @@ object RenderPlanner {
                 )
             } else {
                 val rec = if (seg.speakerId.startsWith("c")) registry.get(seg.speakerId) else null
-                val rawVid = rec?.providerVoiceId ?: VoicePool.voiceIdFor(VoicePool.fallbackCategory("unknown", "minor"))
-                val vid = VoicePool.resolveFishVoiceId(rawVid, safeNarratorVoiceId)
-                val cat = rec?.voiceCategory ?: VoicePool.fallbackCategory("unknown", "minor")
+                val fallbackCat = VoicePool.fallbackCategory("unknown", "minor")
+                val cat = VoicePool.canonicalCategory(rec?.voiceCategory) ?: fallbackCat
+                val vid = VoicePool.resolveQwenVoiceId(
+                    raw = rec?.providerVoiceId,
+                    fallback = VoicePool.voiceIdFor(cat),
+                    hintCategory = rec?.voiceCategory,
+                )
                 val emo = Emotion.normalizeOrNull(seg.emotion) ?: Emotion.NEUTRAL
                 SixTuple("dialogue", seg.speakerId, vid, cat, rec?.speed, emo)
             }
@@ -208,7 +246,7 @@ object RenderPlanner {
 
         val units = merged.mapIndexed { idx, draft ->
             val plain = draft.text.toString().trim()
-            val ttsText = Emotion.formatWithFishMarker(plain, draft.emotion)
+            val style = draft.emotion.toQwenStyle(isNarration = draft.kind == "narration", baseSpeed = draft.speed)
             val pauseAfter = if (idx + 1 < merged.size) {
                 pauseBetween(draft.kind, merged[idx + 1].kind)
             } else {
@@ -220,6 +258,10 @@ object RenderPlanner {
                 voiceId = draft.voiceId,
                 speed = draft.speed,
                 model = ttsModel,
+                provider = ttsProvider,
+                instruction = style.instruction,
+                rate = style.rate,
+                pitch = style.pitch,
             )
             RenderUnit(
                 unitId = "u%04d".format(idx + 1),
@@ -232,10 +274,12 @@ object RenderPlanner {
                 emotion = draft.emotion.wireName,
                 speed = draft.speed,
                 text = plain,
-                ttsText = ttsText,
-                utf8Bytes = ttsText.toByteArray(Charsets.UTF_8).size,
+                ttsText = plain,
+                utf8Bytes = plain.toByteArray(Charsets.UTF_8).size,
                 pauseAfterMs = pauseAfter,
                 cacheKey = key,
+                instruction = style.instruction,
+                billingChars = qwenBillingChars(plain),
             )
         }
 
@@ -250,37 +294,46 @@ object RenderPlanner {
 
     /**
      * Builds a single [RenderUnit] for per-sentence audition/preview in the Chapter Workbench,
-     * sharing the exact same voice resolution, emotion marker, and cache key formula as [buildPlan].
+     * sharing the exact same voice resolution, Qwen instruction style, and cache key formula as [buildPlan].
      */
     fun buildSingleSegmentUnit(
         seg: SegmentIR,
         registry: CharacterRegistry,
         narratorVoiceId: String = VoicePool.NARRATOR_VOICE_ID,
         singleNarratorMode: Boolean = false,
-        ttsModel: String = FishTtsClient.DEFAULT_MODEL,
+        ttsModel: String = QwenTtsClient.DEFAULT_MODEL,
+        ttsProvider: String = VoicePool.PROVIDER_ID,
     ): RenderUnit? {
         val clean = seg.renderText.trim()
         if (clean.isEmpty()) return null
-        val safeNarrator = VoicePool.resolveFishVoiceId(narratorVoiceId)
+        val safeNarrator = VoicePool.resolveQwenVoiceId(narratorVoiceId, VoicePool.NARRATOR_VOICE_ID)
         val (kind, speakerId, voiceId, voiceCat, speed, emotion) = if (singleNarratorMode || seg.kind == "narration") {
             val emo = if (singleNarratorMode) Emotion.NEUTRAL else (Emotion.normalizeOrNull(seg.emotion) ?: Emotion.NEUTRAL)
             SixTuple("narration", "narr", safeNarrator, VoicePool.NARRATOR_CATEGORY, null, emo)
         } else {
             val rec = if (seg.speakerId.startsWith("c")) registry.get(seg.speakerId) else null
-            val rawVid = rec?.providerVoiceId ?: VoicePool.voiceIdFor(VoicePool.fallbackCategory("unknown", "minor"))
-            val vid = VoicePool.resolveFishVoiceId(rawVid, safeNarrator)
-            val cat = rec?.voiceCategory ?: VoicePool.fallbackCategory("unknown", "minor")
+            val fallbackCat = VoicePool.fallbackCategory("unknown", "minor")
+            val cat = VoicePool.canonicalCategory(rec?.voiceCategory) ?: fallbackCat
+            val vid = VoicePool.resolveQwenVoiceId(
+                raw = rec?.providerVoiceId,
+                fallback = VoicePool.voiceIdFor(cat),
+                hintCategory = rec?.voiceCategory,
+            )
             val emo = Emotion.normalizeOrNull(seg.emotion) ?: Emotion.NEUTRAL
             SixTuple("dialogue", seg.speakerId, vid, cat, rec?.speed, emo)
         }
         val firstChunk = splitTextDeterministically(clean, MAX_UNIT_CHARS).firstOrNull() ?: clean
-        val ttsText = Emotion.formatWithFishMarker(firstChunk, emotion)
+        val style = emotion.toQwenStyle(isNarration = kind == "narration", baseSpeed = speed)
         val key = computeCacheKey(
             text = firstChunk,
             emotion = emotion.wireName,
             voiceId = voiceId,
             speed = speed,
             model = ttsModel,
+            provider = ttsProvider,
+            instruction = style.instruction,
+            rate = style.rate,
+            pitch = style.pitch,
         )
         return RenderUnit(
             unitId = "seg_${seg.id}",
@@ -293,10 +346,12 @@ object RenderPlanner {
             emotion = emotion.wireName,
             speed = speed,
             text = firstChunk,
-            ttsText = ttsText,
-            utf8Bytes = ttsText.toByteArray(Charsets.UTF_8).size,
+            ttsText = firstChunk,
+            utf8Bytes = firstChunk.toByteArray(Charsets.UTF_8).size,
             pauseAfterMs = PAUSE_FINAL_MS,
             cacheKey = key,
+            instruction = style.instruction,
+            billingChars = qwenBillingChars(firstChunk),
         )
     }
 

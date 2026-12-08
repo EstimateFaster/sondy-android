@@ -25,6 +25,8 @@ data class TtsSynthResult(
     val attempts: Int,
     val latencyMs: Long,
     val modelUsed: String,
+    val billingChars: Int = utf8BytesSent,
+    val providerRequestId: String = "",
 )
 
 class TtsPermanentException(

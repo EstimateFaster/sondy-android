@@ -389,7 +389,7 @@ fun AboutScreen(
                             color = colors.ink,
                         )
                         Text(
-                            text = "界面字体采用 SIL OFL 1.1 开源许可的 Newsreader、Instrument Sans 与 IBM Plex Mono；音色池分类继承自 Story Forge（MIT License）；本地 MP3 编码采用 jump3r（LGPL-2.1），M4B 封装基于 Android 原生 MediaCodec/MediaMuxer；应用基于 Kotlin、Jetpack Compose、Material 3、AndroidX Media3 与 Room 原生构建。",
+                            text = "界面字体采用 SIL OFL 1.1 开源许可的 Newsreader、Instrument Sans 与 IBM Plex Mono；内置语音合成由阿里云百炼千问（qwen-audio-3.0-tts-flash）驱动，角色选角分类体系参考 Story Forge（MIT License）；本地 MP3 编码采用 jump3r（LGPL-2.1），M4B 封装基于 Android 原生 MediaCodec/MediaMuxer；应用基于 Kotlin、Jetpack Compose、Material 3、AndroidX Media3 与 Room 原生构建。",
                             style = type.caption.copy(lineHeight = 19.sp),
                             color = colors.ink2,
                         )

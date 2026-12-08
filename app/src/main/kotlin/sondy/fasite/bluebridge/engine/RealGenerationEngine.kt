@@ -46,6 +46,7 @@ import sondy.fasite.bluebridge.coreengine.LlmAnnotationClient
 import sondy.fasite.bluebridge.coreengine.LlmChatResponse
 import sondy.fasite.bluebridge.coreengine.LlmPermanentException
 import sondy.fasite.bluebridge.coreengine.LlmRateLimitedException
+import sondy.fasite.bluebridge.coreengine.QwenTtsClient
 import sondy.fasite.bluebridge.coreengine.RegistrySnapshot
 import sondy.fasite.bluebridge.coreengine.RenderPlanner
 import sondy.fasite.bluebridge.coreengine.RenderUnit
@@ -55,7 +56,9 @@ import sondy.fasite.bluebridge.coreengine.SourceIngest
 import sondy.fasite.bluebridge.coreengine.TextSanitizer
 import sondy.fasite.bluebridge.coreengine.TtsPermanentException
 import sondy.fasite.bluebridge.coreengine.TtsRateLimitedException
+import sondy.fasite.bluebridge.coreengine.TtsRateLimiter
 import sondy.fasite.bluebridge.coreengine.TtsSynthResult
+import sondy.fasite.bluebridge.coreengine.TtsSynthesizer
 import sondy.fasite.bluebridge.coreengine.VoicePool
 import sondy.fasite.bluebridge.data.db.BookEntity
 import sondy.fasite.bluebridge.data.db.ChapterArtifactEntity
@@ -111,9 +114,10 @@ class RealGenerationEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    // Global concurrency gates (LLM = 2, TTS = 4)
+    // Global concurrency gates (LLM = 2, TTS = 6 with shared 150 RPM token bucket under 180 RPM ceiling)
     private val llmGate = Semaphore(permits = 2)
-    private val ttsGate = Semaphore(permits = 4)
+    private val ttsGate = Semaphore(permits = 6)
+    private val qwenRateLimiter = TtsRateLimiter(requestsPerMinute = TtsRateLimiter.DEFAULT_RPM, maxBurst = TtsRateLimiter.DEFAULT_BURST)
 
     // Per-book sequential character-registry commit lock
     private val bookLocks = ConcurrentHashMap<String, Mutex>()
@@ -366,18 +370,17 @@ class RealGenerationEngine(
         }
         val artifact = database.chapterArtifactDao().getArtifact(chapterId)
         val registry = loadBookRegistry(bookId)
-        val safeNarratorVoice = VoicePool.resolveFishVoiceId(book.narratorVoiceId)
+        val safeNarratorVoice = VoicePool.resolveQwenVoiceId(book.narratorVoiceId)
         val narratorSpec = VoicePool.BY_VOICE_ID[safeNarratorVoice] ?: VoicePool.BY_CATEGORY[VoicePool.NARRATOR_CATEGORY]
-        val narratorLabel = book.narratorVoiceName.ifBlank { narratorSpec?.label ?: "旁白" }
+        val narratorLabel = book.narratorVoiceName.ifBlank { narratorSpec?.displayName ?: "旁白" }
         val singleNarratorMode = book.narrationMode == NarrationMode.SINGLE_NARRATOR.name
 
         val ttsProfile = resolveModelProfile(ownerId, "TTS", null)
-        val activeTtsModel = ttsProfile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL }
+        val activeTtsModel = ttsProfile.modelName.ifBlank { QwenTtsClient.DEFAULT_MODEL }
         val cacheDir = storage.ttsCacheDir(ownerId)
-        val probeClient = FishTtsClient(
+        val probeClient = QwenTtsClient(
             endpointUrl = ttsProfile.baseUrl,
             modelName = activeTtsModel,
-            adapter = ttsProfile.adapter,
             apiKeyProvider = { "" },
             cacheDir = cacheDir,
             verifier = AndroidMediaCodecDecoder,
@@ -395,13 +398,14 @@ class RealGenerationEngine(
                 val voiceId = if (isNarration) {
                     safeNarratorVoice
                 } else {
-                    VoicePool.resolveFishVoiceId(charRec?.providerVoiceId, safeNarratorVoice)
+                    VoicePool.resolveQwenVoiceId(charRec?.providerVoiceId, safeNarratorVoice, charRec?.voiceCategory)
                 }
                 val voiceLabel = if (isNarration) {
                     narratorLabel
                 } else {
-                    val spec = charRec?.voiceCategory?.let { VoicePool.BY_CATEGORY[it] } ?: VoicePool.BY_VOICE_ID[voiceId]
-                    spec?.label?.substringBefore("·")?.trim() ?: charRec?.voiceCategory ?: "默认音色"
+                    val spec = charRec?.voiceCategory?.let { VoicePool.canonicalCategory(it)?.let(VoicePool.BY_CATEGORY::get) }
+                        ?: VoicePool.BY_VOICE_ID[voiceId]
+                    spec?.displayName ?: spec?.label?.substringBefore("·")?.trim() ?: charRec?.voiceCategory ?: "默认音色"
                 }
                 val unit = RenderPlanner.buildSingleSegmentUnit(
                     seg = seg,
@@ -563,10 +567,10 @@ class RealGenerationEngine(
                 ?: throw IllegalStateException("未找到对应台词片段")
 
             val registry = loadBookRegistry(bookId)
-            val safeNarrator = VoicePool.resolveFishVoiceId(book.narratorVoiceId)
+            val safeNarrator = VoicePool.resolveQwenVoiceId(book.narratorVoiceId)
             val singleNarratorMode = book.narrationMode == NarrationMode.SINGLE_NARRATOR.name
             val ttsProfile = resolveModelProfile(ownerId, "TTS", null)
-            val activeTtsModel = ttsProfile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL }
+            val activeTtsModel = ttsProfile.modelName.ifBlank { QwenTtsClient.DEFAULT_MODEL }
             val unit = RenderPlanner.buildSingleSegmentUnit(
                 seg = seg,
                 registry = registry,
@@ -576,10 +580,9 @@ class RealGenerationEngine(
             ) ?: throw IllegalStateException("该片段没有可朗读内容")
 
             val cacheDir = storage.ttsCacheDir(ownerId)
-            val probeClient = FishTtsClient(
+            val probeClient = QwenTtsClient(
                 endpointUrl = ttsProfile.baseUrl,
                 modelName = activeTtsModel,
-                adapter = ttsProfile.adapter,
                 apiKeyProvider = { "" },
                 cacheDir = cacheDir,
                 verifier = AndroidMediaCodecDecoder,
@@ -609,11 +612,12 @@ class RealGenerationEngine(
         val lock = bookLocks.computeIfAbsent(bookId) { Mutex() }
         lock.withLock {
             val reg = loadBookRegistry(bookId)
-            val resolvedVid = VoicePool.resolveFishVoiceId(providerVoiceId.ifBlank { voiceCategoryOrId })
+            val resolvedVid = VoicePool.resolveQwenVoiceId(providerVoiceId.ifBlank { voiceCategoryOrId }, hintCategory = voiceCategoryOrId)
             val stableId = bindingId.substringAfter("::", "")
             if (stableId.startsWith("c")) {
                 runCatching {
-                    val matchedSpec = VoicePool.BY_CATEGORY[voiceCategoryOrId] ?: VoicePool.BY_VOICE_ID[resolvedVid]
+                    val matchedSpec = VoicePool.canonicalCategory(voiceCategoryOrId)?.let { VoicePool.BY_CATEGORY[it] }
+                        ?: VoicePool.BY_VOICE_ID[resolvedVid]
                     if (matchedSpec != null && matchedSpec.category != VoicePool.NARRATOR_CATEGORY) {
                         reg.bindVoice(stableId, matchedSpec.category)
                     } else {
@@ -1043,8 +1047,8 @@ class RealGenerationEngine(
         runMode: GenerationRunMode,
     ) {
         val registry = loadBookRegistry(book.bookId)
-        val narratorVoice = VoicePool.resolveFishVoiceId(book.narratorVoiceId)
-        val activeTtsModel = ttsProfile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL }
+        val narratorVoice = VoicePool.resolveQwenVoiceId(book.narratorVoiceId)
+        val activeTtsModel = ttsProfile.modelName.ifBlank { QwenTtsClient.DEFAULT_MODEL }
         val plan = RenderPlanner.buildPlan(
             ir = ir,
             registry = registry,
@@ -1091,10 +1095,9 @@ class RealGenerationEngine(
         val completedCounter = AtomicInteger(0)
 
         // 1. Resolve all verified cache hits first (zero Cloud calls, zero network!)
-        val probeClient = FishTtsClient(
+        val probeClient = QwenTtsClient(
             endpointUrl = ttsProfile.baseUrl,
             modelName = activeTtsModel,
-            adapter = ttsProfile.adapter,
             apiKeyProvider = { "" },
             cacheDir = cacheDir,
             verifier = AndroidMediaCodecDecoder,
@@ -1250,9 +1253,9 @@ class RealGenerationEngine(
             return ResolvedProfile(
                 profileId = chosen?.profileId ?: "builtin-${kind.lowercase()}",
                 isBuiltin = true,
-                baseUrl = if (kind == "LLM") "https://api.deepseek.com/v1/chat/completions" else FishTtsClient.DEFAULT_ENDPOINT,
-                modelName = if (kind == "LLM") "deepseek-flash" else FishTtsClient.DEFAULT_MODEL,
-                adapter = if (kind == "LLM") "openai" else "fish",
+                baseUrl = if (kind == "LLM") "https://api.deepseek.com/v1/chat/completions" else QwenTtsClient.DEFAULT_ENDPOINT,
+                modelName = if (kind == "LLM") "deepseek-flash" else QwenTtsClient.DEFAULT_MODEL,
+                adapter = if (kind == "LLM") "openai" else "qwen",
             )
         }
         return ResolvedProfile(
@@ -1260,7 +1263,7 @@ class RealGenerationEngine(
             isBuiltin = false,
             baseUrl = chosen.baseUrl,
             modelName = chosen.modelName,
-            adapter = chosen.adapter.ifBlank { if (kind == "LLM") "openai" else "fish" },
+            adapter = chosen.adapter.ifBlank { if (kind == "LLM") "openai" else "qwen" },
         )
     }
 
@@ -1418,15 +1421,25 @@ class RealGenerationEngine(
         if (!profile.isBuiltin) {
             val key = modelKeyStore.readApiKey(profile.profileId)
                 ?: throw ServiceBlockedException("CUSTOM_KEY_MISSING", "自定义语音服务密钥未配置")
-            val customClient = FishTtsClient(
-                endpointUrl = profile.baseUrl,
-                modelName = profile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL },
-                fallbackModel = null,
-                adapter = profile.adapter,
-                apiKeyProvider = { key },
-                cacheDir = cacheDir,
-                verifier = AndroidMediaCodecDecoder,
-            )
+            val customClient: TtsSynthesizer = when (profile.adapter.lowercase()) {
+                "qwen", "dashscope", "aliyun" -> QwenTtsClient(
+                    endpointUrl = profile.baseUrl,
+                    modelName = profile.modelName.ifBlank { QwenTtsClient.DEFAULT_MODEL },
+                    apiKeyProvider = { key },
+                    cacheDir = cacheDir,
+                    verifier = AndroidMediaCodecDecoder,
+                    rateLimiter = qwenRateLimiter,
+                )
+                else -> FishTtsClient(
+                    endpointUrl = profile.baseUrl,
+                    modelName = profile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL },
+                    fallbackModel = null,
+                    adapter = profile.adapter,
+                    apiKeyProvider = { key },
+                    cacheDir = cacheDir,
+                    verifier = AndroidMediaCodecDecoder,
+                )
+            }
             return coroutineScope {
                 units.map { unit ->
                     async(Dispatchers.IO) {
@@ -1435,6 +1448,8 @@ class RealGenerationEngine(
                                 val r = customClient.synthesize(unit)
                                 onUnitDone()
                                 r
+                            } catch (e: TtsRateLimitedException) {
+                                throw NetworkBlockedException("自定义语音服务限流（HTTP ${e.httpStatus}），请稍后继续")
                             } catch (e: TtsPermanentException) {
                                 throw ServiceBlockedException(
                                     "CUSTOM_TTS_HTTP_${e.httpStatus}",
@@ -1449,16 +1464,17 @@ class RealGenerationEngine(
             }
         }
 
-        // Built-in Fish Audio TTS: 1 Cloud lease for the entire batch!
+        // Built-in Qwen Audio 3.0 TTS Flash: 1 Cloud lease (with short-term st- token) for the entire batch!
         val api = apiClientProvider()
         val keyPair = LeaseCryptoClient.generateEphemeralRsaKeyPair()
-        val totalEstimatedBytes = units.sumOf { it.utf8Bytes }.coerceIn(10, 60_000)
-        val totalEstimatedChars = units.sumOf { it.text.length }.coerceAtLeast(1)
+        val totalEstimatedBillingChars = units.sumOf {
+            if (it.billingChars > 0) it.billingChars else RenderPlanner.qwenBillingChars(it.text)
+        }.coerceIn(10, 120_000)
         val leaseRes = api.requestGenerationLease(
             LeaseRequestDto(
                 providerKind = "tts",
-                estimatedUnits = totalEstimatedBytes,
-                estimatedChars = totalEstimatedChars,
+                estimatedUnits = totalEstimatedBillingChars,
+                estimatedChars = totalEstimatedBillingChars,
                 clientPublicKeySpkiBase64 = keyPair.spkiBase64Url,
                 clientVersion = BuildConfig.VERSION_NAME,
             ),
@@ -1475,27 +1491,36 @@ class RealGenerationEngine(
 
         val started = System.currentTimeMillis()
         val sentBytes = AtomicInteger(0)
-        val sentChars = AtomicInteger(0)
+        val billedChars = AtomicInteger(0)
         val reqCount = AtomicInteger(0)
         val okCount = AtomicInteger(0)
         val totalLatency = AtomicLong(0L)
+        var lastProviderRequestId: String? = null
 
         try {
-            val primaryModel = lease.model.ifBlank { FishTtsClient.DEFAULT_MODEL }
-            val fallbackModel = if (primaryModel == FishTtsClient.DEFAULT_MODEL) {
-                FishTtsClient.FALLBACK_MODEL
+            val primaryModel = lease.model.ifBlank { QwenTtsClient.DEFAULT_MODEL }
+            val isLegacyFishLease = lease.provider.equals("fish_audio", ignoreCase = true) ||
+                lease.baseUrl.contains("fish.audio", ignoreCase = true)
+            val directTts: TtsSynthesizer = if (isLegacyFishLease) {
+                FishTtsClient(
+                    endpointUrl = lease.baseUrl,
+                    modelName = primaryModel,
+                    fallbackModel = FishTtsClient.FALLBACK_MODEL,
+                    adapter = "fish",
+                    apiKeyProvider = { secret.asStringOrThrow() },
+                    cacheDir = cacheDir,
+                    verifier = AndroidMediaCodecDecoder,
+                )
             } else {
-                FishTtsClient.DEFAULT_MODEL
+                QwenTtsClient(
+                    endpointUrl = lease.baseUrl,
+                    modelName = primaryModel,
+                    apiKeyProvider = { secret.asStringOrThrow() },
+                    cacheDir = cacheDir,
+                    verifier = AndroidMediaCodecDecoder,
+                    rateLimiter = qwenRateLimiter,
+                )
             }
-            val directTts = FishTtsClient(
-                endpointUrl = lease.baseUrl,
-                modelName = primaryModel,
-                fallbackModel = fallbackModel,
-                adapter = "fish",
-                apiKeyProvider = { secret.asStringOrThrow() },
-                cacheDir = cacheDir,
-                verifier = AndroidMediaCodecDecoder,
-            )
 
             val results = coroutineScope {
                 units.map { unit ->
@@ -1504,9 +1529,10 @@ class RealGenerationEngine(
                             val r = directTts.synthesize(unit)
                             if (!r.fromCache) {
                                 sentBytes.addAndGet(r.utf8BytesSent)
-                                sentChars.addAndGet(unit.text.length)
+                                billedChars.addAndGet(r.billingChars.coerceAtLeast(1))
                                 reqCount.addAndGet(r.attempts.coerceAtLeast(1))
                                 totalLatency.addAndGet(r.latencyMs)
+                                if (r.providerRequestId.isNotBlank()) lastProviderRequestId = r.providerRequestId
                                 okCount.incrementAndGet()
                             }
                             onUnitDone()
@@ -1525,9 +1551,10 @@ class RealGenerationEngine(
                         request = LeaseSettleRequestDto(
                             status = "success",
                             durationMs = (System.currentTimeMillis() - started).toInt().coerceAtLeast(0),
+                            providerRequestId = lastProviderRequestId,
                             usage = LeaseUsageReportDto(
                                 ttsUtf8Bytes = sentBytes.get(),
-                                ttsChars = sentChars.get(),
+                                ttsChars = billedChars.get(),
                                 requestCount = reqCount.get().coerceAtLeast(1),
                             ),
                         ),
@@ -1547,9 +1574,10 @@ class RealGenerationEngine(
                             LeaseSettleRequestDto(
                                 status = "success",
                                 durationMs = (System.currentTimeMillis() - started).toInt().coerceAtLeast(0),
+                                providerRequestId = lastProviderRequestId,
                                 usage = LeaseUsageReportDto(
                                     ttsUtf8Bytes = sentBytes.get(),
-                                    ttsChars = sentChars.get(),
+                                    ttsChars = billedChars.get(),
                                     requestCount = reqCount.get().coerceAtLeast(1),
                                 ),
                             ),
@@ -1572,7 +1600,7 @@ class RealGenerationEngine(
                             errorCode = "PROVIDER_RATE_LIMITED",
                             usage = LeaseUsageReportDto(
                                 ttsUtf8Bytes = sentBytes.get(),
-                                ttsChars = sentChars.get(),
+                                ttsChars = billedChars.get(),
                                 requestCount = reqCount.get(),
                             ),
                         ),
@@ -1580,7 +1608,7 @@ class RealGenerationEngine(
                     if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
                 }
             }
-            throw NetworkBlockedException("Fish Audio 语音服务限流（HTTP ${e.httpStatus}），请稍后继续")
+            throw NetworkBlockedException("千问语音服务繁忙限流（HTTP ${e.httpStatus}），请稍后继续")
         } catch (e: TtsPermanentException) {
             withContext(NonCancellable) {
                 runCatching {
@@ -1592,7 +1620,7 @@ class RealGenerationEngine(
                             errorCode = "HTTP_${e.httpStatus}",
                             usage = LeaseUsageReportDto(
                                 ttsUtf8Bytes = sentBytes.get(),
-                                ttsChars = sentChars.get(),
+                                ttsChars = billedChars.get(),
                                 requestCount = reqCount.get(),
                             ),
                         ),
@@ -1602,7 +1630,7 @@ class RealGenerationEngine(
             }
             throw ServiceBlockedException(
                 "TTS_HTTP_${e.httpStatus}",
-                "语音合成失败（Fish Audio HTTP ${e.httpStatus}）：${e.message?.take(90) ?: "请检查音色与模型配置"}",
+                "千问语音合成失败（HTTP ${e.httpStatus}）：${e.message?.take(90) ?: "请检查音色与模型配置"}",
             )
         } catch (e: IOException) {
             withContext(NonCancellable) {
@@ -1616,7 +1644,7 @@ class RealGenerationEngine(
                                 errorCode = "NETWORK_ERROR",
                                 usage = LeaseUsageReportDto(
                                     ttsUtf8Bytes = sentBytes.get(),
-                                    ttsChars = sentChars.get(),
+                                    ttsChars = billedChars.get(),
                                     requestCount = reqCount.get(),
                                 ),
                             ),
@@ -1627,7 +1655,7 @@ class RealGenerationEngine(
                     runCatching { api.releaseGenerationLease(lease.leaseId, "NETWORK_ERROR") }
                 }
             }
-            throw NetworkBlockedException("无法连接 Fish Audio 语音服务（${shortNetworkReason(e)}），请检查网络或代理")
+            throw NetworkBlockedException("无法连接千问语音服务（${shortNetworkReason(e)}），请检查网络后继续")
         } finally {
             secret.close()
             liveSecrets -= secret
