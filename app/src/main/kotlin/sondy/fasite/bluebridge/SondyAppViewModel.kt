@@ -1166,17 +1166,16 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                         bookId = bookId,
                         ownerId = ownerId,
                         title = rawResult.suggestedTitle.ifBlank { "未命名作品" },
-                        author = "",
                         sourcePath = rawResult.sourcePath,
                         sourceSha256 = rawResult.sourceSha256,
-                        coverType = cover.type.name,
-                        coverSeed = cover.seed,
-                        coverStyle = cover.style.name,
+                        charCount = finalChapters.sumOf { it.charCount },
+                        coverPalette = cover.paletteId,
+                        coverLayout = cover.layoutId,
+                        coverSalt = cover.salt,
                         coverImagePath = cover.imagePath,
                         narrationMode = NarrationMode.MULTI_ROLE.name,
                         narratorVoiceId = narratorVoiceId,
                         narratorVoiceName = narratorVoiceName,
-                        charCount = finalChapters.sumOf { it.charCount },
                         createdAt = now,
                         updatedAt = now,
                     )
@@ -1184,17 +1183,16 @@ class SondyAppViewModel(private val app: SondyApplication) : ViewModel() {
                         ChapterEntity(
                             chapterId = "${bookId}_ch_${ch.orderIndex}",
                             bookId = bookId,
-                            ownerId = ownerId,
                             orderIndex = ch.orderIndex,
                             title = ch.title,
-                            startCharOffset = ch.startCharOffset,
-                            endCharOffset = ch.endCharOffset,
+                            sourceStartOffset = ch.startCharOffset,
+                            sourceEndOffset = ch.endCharOffset,
                             charCount = ch.charCount,
                             state = "PENDING",
+                            engineType = app.generationEngine.engineType.name,
                         )
                     }
-                    app.database.bookDao().upsertBook(bookEntity)
-                    app.database.chapterDao().upsertChapters(chapterEntities)
+                    app.database.upsertBookWithChapters(bookEntity, chapterEntities)
                     bookId
                 }
                 showToast("导入成功，点「立即听书」即可收听")
