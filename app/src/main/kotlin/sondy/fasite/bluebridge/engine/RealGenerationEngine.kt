@@ -116,7 +116,7 @@ class RealGenerationEngine(
 
     // Global concurrency gates (LLM = 2, TTS = 6 with shared 150 RPM token bucket under 180 RPM ceiling)
     private val llmGate = Semaphore(permits = 2)
-    private val ttsGate = Semaphore(permits = 6)
+    private val ttsGate = Semaphore(permits = 4)
     private val qwenRateLimiter = TtsRateLimiter(requestsPerMinute = TtsRateLimiter.DEFAULT_RPM, maxBurst = TtsRateLimiter.DEFAULT_BURST)
 
     // Per-book sequential character-registry commit lock
@@ -1497,10 +1497,11 @@ class RealGenerationEngine(
         val totalLatency = AtomicLong(0L)
         var lastProviderRequestId: String? = null
 
+        val isLegacyFishLease = lease.provider.equals("fish_audio", ignoreCase = true) ||
+            lease.baseUrl.contains("fish.audio", ignoreCase = true)
+        val ttsLabel = if (isLegacyFishLease) "Fish 语音" else "千问语音"
         try {
             val primaryModel = lease.model.ifBlank { QwenTtsClient.DEFAULT_MODEL }
-            val isLegacyFishLease = lease.provider.equals("fish_audio", ignoreCase = true) ||
-                lease.baseUrl.contains("fish.audio", ignoreCase = true)
             val directTts: TtsSynthesizer = if (isLegacyFishLease) {
                 FishTtsClient(
                     endpointUrl = lease.baseUrl,
@@ -1608,7 +1609,7 @@ class RealGenerationEngine(
                     if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
                 }
             }
-            throw NetworkBlockedException("千问语音服务繁忙限流（HTTP ${e.httpStatus}），请稍后继续")
+            throw NetworkBlockedException("${ttsLabel}服务繁忙限流（HTTP ${e.httpStatus}），请稍后继续")
         } catch (e: TtsPermanentException) {
             withContext(NonCancellable) {
                 runCatching {
@@ -1630,7 +1631,7 @@ class RealGenerationEngine(
             }
             throw ServiceBlockedException(
                 "TTS_HTTP_${e.httpStatus}",
-                "千问语音合成失败（HTTP ${e.httpStatus}）：${e.message?.take(90) ?: "请检查音色与模型配置"}",
+                "${ttsLabel}合成失败（HTTP ${e.httpStatus}）：${e.message?.take(90) ?: "请检查音色与模型配置"}",
             )
         } catch (e: IOException) {
             withContext(NonCancellable) {
@@ -1655,7 +1656,7 @@ class RealGenerationEngine(
                     runCatching { api.releaseGenerationLease(lease.leaseId, "NETWORK_ERROR") }
                 }
             }
-            throw NetworkBlockedException("无法连接千问语音服务（${shortNetworkReason(e)}），请检查网络后继续")
+            throw NetworkBlockedException("无法连接${ttsLabel}服务（${shortNetworkReason(e)}），请检查网络后继续")
         } finally {
             secret.close()
             liveSecrets -= secret

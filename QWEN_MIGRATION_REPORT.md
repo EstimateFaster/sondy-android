@@ -144,4 +144,21 @@
 2. **Sondy Cloud 生产/预发部署与 D1 迁移**：
    - 将 `EstimateFaster/sondy-cloud@6516c44` 部署至 Cloudflare Workers，应用 `migrations/0011_qwen_tts_migration.sql`，并在 Admin 面板「模型管理 → 阿里云百炼千问」中填入业务空间专属 Endpoint 与 `DASHSCOPE_API_KEY` 后点击「连接测试」确认通过。
 3. **Android 物理真机 16 项全流程验收**：
-   - 直接安装正式签名包 [`sondy-android-v0.5.0-qwen.1-release.apk`](https://github.com/EstimateFaster/sondy-android/releases/download/v0.5.0-qwen.1/sondy-android-v0.5.0-qwen.1-release.apk)（支持先用「设置 → 自定义模型 → 千问百炼」填入自有 Key 零等待实测全流程，涵盖导入、编译、选角、合成、拼接、逐章播放、后台/暂停恢复、失败章重试、重启恢复、多书并行、MP3/M4B 导出与历史书库兼容）。
+   - 安装最新正式签名包 `sondy-android-v0.5.0-qwen.2-release.apk`。
+
+---
+
+## 8. 真实百炼 API 端到端实测与 `v0.5.0-qwen.2` 调优
+
+获得真实百炼凭据后，已完成以下实测验证与定向修复：
+
+1. **短效临时令牌实测**：`POST https://dashscope.aliyuncs.com/api/v1/tokens?expire_in_seconds=600` 返回 HTTP 200（`~248ms`），成功签发 `st-` 前缀短效令牌并直接驱动 `SpeechSynthesizer` SSE 合成。
+2. **全量 54 个精选官方音色实时验证**：平滑节流下对 `VoicePool.kt` 全部 54 个音色逐一调用 `qwen-audio-3.0-tts-flash`，**54/54 PASS（0 失败，总耗时 66.2s）**。
+3. **真实 Kotlin `core-engine` 2 章多角色小说全链路跑通**：
+   - 经 `Segmenter` → `CharacterRegistry`（4 角色跨章锁音色）→ `RenderPlanner` → `QwenTtsClient`（HTTP/2 SSE + `TtsRateLimiter`）→ 校验缓存命中 → `AudioAssembler` + `Jump3rMp3Encoder` 成章编码；
+   - **20/20 单元 HTTP 200 成功**，0 次 429；
+   - 本地 `qwenBillingChars` 预估 `1,045` 字符，与百炼返回 `usage.characters = 1,045` **100% 精确一致**（估算费用 `¥0.1045`）；
+   - 生成可播放成品 MP3：`chapter_01` `94.85s`（`1,518,026 B`）、`chapter_02` `50.42s`（`807,078 B`），`44.1kHz mono 128kbps`，总合成耗时 `23.22s`（RTF ≈ `0.16`）。
+4. **`v0.5.0-qwen.2` 关键修复与调优**：
+   - 针对实测百炼短窗突发 429 限流，将 `TtsRateLimiter` 调整为 `120 RPM / burst 2`（429 冷却 `3000ms`），`RealGenerationEngine.ttsGate` 调整为 `4` 并发，并增强 `QwenTtsClient` 对 SSE `event:error` 响应体的解析；
+   - 修复云端灰度切换期间旧版 `fish_audio` 租约回落 `FishTtsClient` 时误将千问音色 ID 发送给 Fish Audio 的问题，并准确区分错误提示文案。

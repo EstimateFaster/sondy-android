@@ -236,11 +236,12 @@ class FishTtsClient(
     private fun safeFallbackVoiceFor(unit: RenderUnit): String {
         val cat = unit.voiceCategory.lowercase()
         return when {
-            unit.kind == "narration" || cat == VoicePool.NARRATOR_CATEGORY -> VoicePool.NARRATOR_VOICE_ID
+            unit.kind == "narration" || cat == VoicePool.NARRATOR_CATEGORY ->
+                "59cb5986671546eaa6ca8ae6f29f6d22" // narrator_male (Fish 32-hex)
             cat.contains("female") || cat.contains("girl") || cat.contains("woman") || cat.contains("lady") ->
-                "03397b4c4be74759b72533b663fbd001" // female_lead_gentle (live-verified)
+                "03397b4c4be74759b72533b663fbd001" // female_lead_gentle (Fish 32-hex)
             else ->
-                "5c353fdb312f4888836a9a5680099ef0" // male_lead_steady (live-verified)
+                "5c353fdb312f4888836a9a5680099ef0" // male_lead_steady (Fish 32-hex)
         }
     }
 
@@ -255,7 +256,12 @@ class FishTtsClient(
             }.toString()
             else -> buildJsonObject {
                 put("text", unit.ttsText)
-                val resolvedRef = overrideVoiceId ?: unit.voiceId.ifBlank { VoicePool.resolveFishVoiceId(unit.voiceId) }
+                val candidate = overrideVoiceId ?: unit.voiceId
+                val resolvedRef = if (adapter == "fish") {
+                    if (FISH_HEX_RE.matches(candidate.trim())) candidate.trim() else safeFallbackVoiceFor(unit)
+                } else {
+                    candidate.ifBlank { VoicePool.resolveFishVoiceId(unit.voiceId) }
+                }
                 if (resolvedRef.isNotBlank()) put("reference_id", resolvedRef)
                 put("format", "mp3")
                 put("mp3_bitrate", 64)
@@ -349,6 +355,7 @@ class FishTtsClient(
         const val FALLBACK_MODEL = "s3-pro-free"
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val FISH_HEX_RE = Regex("^[0-9a-fA-F]{32}$")
         private val PERMANENT_STATUS = setOf(400, 401, 402, 403, 404, 422)
         private val TRANSIENT_STATUS = setOf(408, 409, 425, 429, 500, 502, 503, 504)
 

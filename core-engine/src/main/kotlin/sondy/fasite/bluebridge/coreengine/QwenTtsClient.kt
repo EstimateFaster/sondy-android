@@ -435,7 +435,12 @@ class QwenTtsClient(
     }
 
     private fun parseErrorEnvelope(snippet: String): Pair<String, String>? {
-        val obj = runCatching { json.parseToJsonElement(snippet).jsonObject }.getOrNull() ?: return null
+        val candidate = if (snippet.contains("data:")) {
+            snippet.substringAfter("data:").trim()
+        } else {
+            snippet.trim()
+        }
+        val obj = runCatching { json.parseToJsonElement(candidate).jsonObject }.getOrNull() ?: return null
         val code = obj["code"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
         val message = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
         return code to message

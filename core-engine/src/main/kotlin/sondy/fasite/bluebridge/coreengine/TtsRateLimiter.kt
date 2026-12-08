@@ -51,7 +51,7 @@ class TtsRateLimiter(
         val backoffMs = if (retryAfterSeconds != null && retryAfterSeconds > 0) {
             (retryAfterSeconds * 1000L).coerceIn(1_000L, 30_000L)
         } else {
-            2_500L
+            3_000L
         }
         mutex.withLock {
             val target = clockMs() + backoffMs
@@ -71,7 +71,7 @@ class TtsRateLimiter(
     }
 
     companion object {
-        const val DEFAULT_RPM = 150
-        const val DEFAULT_BURST = 8
+        const val DEFAULT_RPM = 120
+        const val DEFAULT_BURST = 2
     }
 }
