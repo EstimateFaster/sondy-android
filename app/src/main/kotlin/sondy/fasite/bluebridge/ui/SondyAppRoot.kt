@@ -6,22 +6,20 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.core.view.WindowCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,11 +31,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -47,7 +42,11 @@ import androidx.navigation.navArgument
 import kotlinx.coroutines.delay
 import sondy.fasite.bluebridge.SondyAppViewModel
 import sondy.fasite.bluebridge.SondyApplication
+import sondy.fasite.bluebridge.SondyUiState
+import sondy.fasite.bluebridge.coreengine.SondyVoicePack
 import sondy.fasite.bluebridge.designsystem.*
+import sondy.fasite.bluebridge.engine.BookExportFormat
+import sondy.fasite.bluebridge.player.PlayerUiState
 
 object SondyRoutes {
     const val HOME = "home"
@@ -60,17 +59,15 @@ object SondyRoutes {
     const val GENERATING = "generating/{bookId}"
     const val ROLES = "roles/{bookId}"
     const val PLAYER = "player"
-    const val SUBSCRIPTION = "subscription"
-    const val CHECKOUT = "checkout"
-    const val ORDERS = "orders"
-    const val USAGE = "usage"
-    const val REDEEM = "redeem"
     const val VOICES = "voices"
+    const val VOICE_PACKS = "voice_packs"
+    const val VOICE_PACK_DETAIL = "voice_pack/{packId}"
     const val MODELS = "models"
-    const val SETTINGS = "settings"
-    const val ANNOUNCEMENTS = "announcements"
+    const val GENERATION_SETTINGS = "generation_settings"
+    const val STORAGE = "storage"
+    const val HELP = "help"
     const val ABOUT = "about"
-    const val TERMS = "terms"
+    const val CREDITS = "credits"
     const val PRIVACY = "privacy"
     const val COVER_CROP = "cover_crop"
 
@@ -78,6 +75,7 @@ object SondyRoutes {
     fun chapter(bookId: String, chapterId: String) = "chapter/$bookId/$chapterId"
     fun generating(bookId: String) = "generating/$bookId"
     fun roles(bookId: String) = "roles/$bookId"
+    fun voicePackDetail(packId: String) = "voice_pack/$packId"
 }
 
 @Composable
@@ -89,22 +87,11 @@ fun SondyAppRoot(
     val playerState by viewModel.playerState.collectAsState()
     val auditionVoiceId by viewModel.auditionVoiceId.collectAsState()
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.onAppForegrounded()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     var showSplash by remember { mutableStateOf(true) }
     LaunchedEffect(uiState.isBooting) {
         if (!uiState.isBooting) {
-            delay(280L)
+            delay(260L)
             showSplash = false
         }
     }
@@ -132,8 +119,7 @@ fun SondyAppRoot(
     SondyAppTheme(themeMode = uiState.prefs.themeMode) {
         val isDarkTheme = SondyTheme.colors.isDark
         val view = LocalView.current
-        // Light (white) status bar icons whenever the top area is dark (Splash, Login hero, CoverCrop, or Dark Theme)
-        val useLightStatusBarIcons = showSplash || !uiState.isSignedIn || forceDarkSystemBars || isDarkTheme
+        val useLightStatusBarIcons = showSplash || uiState.showOnboarding || forceDarkSystemBars || isDarkTheme
         val useLightNavBarIcons = showSplash || forceDarkSystemBars || isDarkTheme
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -147,18 +133,20 @@ fun SondyAppRoot(
                 .fillMaxSize()
                 .background(SondyTheme.colors.paper),
         ) {
-            if (!uiState.isSignedIn) {
+            if (uiState.showOnboarding) {
                 LaunchedEffect(Unit) { forceDarkSystemBars = false }
-                WelcomeAuthScreen(
-                    authBusy = uiState.authBusy,
-                    awaitingBrowserOAuth = uiState.awaitingBrowserOAuth,
-                    authError = uiState.authError,
-                    onStartGitHubLogin = { viewModel.startGitHubOAuth(openCustomTab) },
-                    onCancelWaiting = { viewModel.cancelWaitingOAuth() },
-                    onDismissError = { viewModel.clearAuthError() },
+                OnboardingScreen(
+                    onComplete = { llmPreset, llmKey, ttsPreset, ttsKey ->
+                        viewModel.completeOnboarding(
+                            quickLlmPreset = llmPreset,
+                            quickLlmApiKey = llmKey,
+                            quickTtsPreset = ttsPreset,
+                            quickTtsApiKey = ttsKey,
+                        )
+                    },
                 )
             } else {
-                SignedInScaffold(
+                MainAppScaffold(
                     uiState = uiState,
                     playerState = playerState,
                     auditionVoiceId = auditionVoiceId,
@@ -169,28 +157,11 @@ fun SondyAppRoot(
                 )
             }
 
-            if (uiState.authSuccessWelcomeName != null) {
-                AuthWelcomeSuccessOverlay(
-                    userName = uiState.authSuccessWelcomeName!!,
-                    onDone = { viewModel.dismissAuthWelcome() },
-                )
-            }
-
             SondySplashOverlay(visible = showSplash)
-
-            // Unseen Announcement Modal Dialog: non-dismissible scrim + 3s button lock
-            val unseenAnnouncement = uiState.pendingPopupAnnouncement
-            if (!showSplash && uiState.isSignedIn && unseenAnnouncement != null) {
-                AnnouncementBlockingModal(
-                    announcement = unseenAnnouncement,
-                    dateLabel = viewModel.serverClock.formatDateCn(unseenAnnouncement.startAt),
-                    onConfirmRead = { viewModel.markAnnouncementSeen(unseenAnnouncement.id) },
-                )
-            }
 
             // Automatic GitHub Releases Update Dialog (shown once per launch when newer version exists)
             val availableUpdate = uiState.availableUpdate
-            if (!showSplash && unseenAnnouncement == null && availableUpdate != null && availableUpdate.hasUpdate && !uiState.updateDialogDismissed) {
+            if (!showSplash && !uiState.showOnboarding && availableUpdate != null && availableUpdate.hasUpdate && !uiState.updateDialogDismissed) {
                 val dialogColors = SondyTheme.colors
                 val dialogType = SondyTheme.typography
                 AlertDialog(
@@ -213,7 +184,7 @@ fun SondyAppRoot(
                         ) {
                             if (availableUpdate.releaseNotes.isEmpty()) {
                                 Text(
-                                    text = "新版本已发布，前往下载并安装更新。",
+                                    text = "新版本已发布，前往 GitHub Releases 下载并安装更新。",
                                     style = dialogType.sub,
                                     color = dialogColors.ink2,
                                 )
@@ -249,7 +220,7 @@ fun SondyAppRoot(
                 )
             }
 
-            // Toast Pill Overlay (snappy rise + fade)
+            // Toast Pill Overlay
             val colors = SondyTheme.colors
             AnimatedVisibility(
                 visible = uiState.toastMessage != null,
@@ -282,9 +253,9 @@ fun SondyAppRoot(
 }
 
 @Composable
-private fun SignedInScaffold(
-    uiState: sondy.fasite.bluebridge.SondyUiState,
-    playerState: sondy.fasite.bluebridge.player.PlayerUiState,
+private fun MainAppScaffold(
+    uiState: SondyUiState,
+    playerState: PlayerUiState,
     auditionVoiceId: String?,
     viewModel: SondyAppViewModel,
     app: SondyApplication,
@@ -293,18 +264,8 @@ private fun SignedInScaffold(
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val chapterLiveProgress by viewModel.chapterLiveProgress.collectAsState()
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.onAppForegrounded()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: SondyRoutes.HOME
     LaunchedEffect(currentRoute) {
@@ -324,7 +285,7 @@ private fun SignedInScaffold(
             currentRoute == SondyRoutes.PROFILE ||
             currentRoute.startsWith("book/"))
 
-    // Direct 1-tap TXT file picker (skips empty ImportTxtScreen & heavy CreateConfirmScreen)
+    // 1-tap TXT file picker
     val directTxtPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             viewModel.importTxtDirectly(
@@ -347,6 +308,65 @@ private fun SignedInScaffold(
         directTxtPicker.launch(arrayOf("text/plain", "*/*"))
     }
 
+    // Voice Pack (.sondyvoice) Import & Export SAF launchers
+    val voicePackImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            viewModel.importVoicePackFromUri(context, uri)
+        }
+    }
+    var pendingExportVoicePack by remember { mutableStateOf<SondyVoicePack?>(null) }
+    val voicePackExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { destUri ->
+        val target = pendingExportVoicePack
+        pendingExportVoicePack = null
+        if (destUri != null && target != null) {
+            viewModel.exportVoicePackToUri(context, target.id, destUri) { _, msg ->
+                viewModel.showToast(msg)
+            }
+        }
+    }
+
+    val shareVoicePack: (SondyVoicePack) -> Unit = { pack ->
+        viewModel.prepareShareVoicePackFile(pack.id) { file, p ->
+            runCatching {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "${p.name}.sondyvoice")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "分享音色包「${p.name}」"))
+            }.onFailure {
+                viewModel.showToast("无法打开系统分享面板")
+            }
+        }
+    }
+
+    // Audio Export SAF launcher
+    var pendingAudioExport by remember { mutableStateOf<Pair<String, BookExportFormat>?>(null) }
+    val audioExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/*"),
+    ) { destUri ->
+        val req = pendingAudioExport
+        pendingAudioExport = null
+        if (destUri != null && req != null) {
+            viewModel.exportBookAudioToUri(context, req.first, req.second, destUri) { _, msg ->
+                viewModel.showToast(msg)
+            }
+        }
+    }
+
+    // Cover image picker
+    var coverPickerBookId by remember { mutableStateOf<String?>(null) }
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            viewModel.startCoverCrop(uri, coverPickerBookId)
+            navController.navigate(SondyRoutes.COVER_CROP)
+        }
+    }
+
     val tabOrder: (String?) -> Int? = { r ->
         when (r) {
             SondyRoutes.HOME -> 0
@@ -356,90 +376,54 @@ private fun SignedInScaffold(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SondyTheme.colors.paper),
-    ) {
-        SondyPredictiveBackContainer(
-            enabled = currentTab == null && navController.previousBackStackEntry != null,
-            onBack = {
-                if (currentRoute == SondyRoutes.CHECKOUT) {
-                    viewModel.clearCheckout()
-                } else if (currentRoute == SondyRoutes.COVER_CROP) {
-                    viewModel.cancelCoverCrop()
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = navController,
+            startDestination = SondyRoutes.HOME,
+            modifier = Modifier.fillMaxSize(),
+            enterTransition = {
+                val from = tabOrder(initialState.destination.route)
+                val to = tabOrder(targetState.destination.route)
+                if (from != null && to != null) {
+                    fadeIn(tween(180))
+                } else {
+                    slideInHorizontally(tween(260, easing = SondyMotion.Emphasized)) { it / 5 } + fadeIn(tween(220))
                 }
-                navController.popBackStack()
+            },
+            exitTransition = {
+                val from = tabOrder(initialState.destination.route)
+                val to = tabOrder(targetState.destination.route)
+                if (from != null && to != null) {
+                    fadeOut(tween(140))
+                } else {
+                    fadeOut(tween(180))
+                }
+            },
+            popEnterTransition = {
+                fadeIn(tween(200))
+            },
+            popExitTransition = {
+                slideOutHorizontally(tween(220, easing = SondyMotion.Emphasized)) { it / 5 } + fadeOut(tween(180))
             },
         ) {
-            NavHost(
-                navController = navController,
-                startDestination = SondyRoutes.HOME,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(SondyTheme.colors.paper),
-                enterTransition = {
-                    val target = targetState.destination.route
-                    val initial = initialState.destination.route
-                    val fromIdx = tabOrder(initial)
-                    val toIdx = tabOrder(target)
-                    when {
-                        target == SondyRoutes.PLAYER -> SondyMotion.modalEnter()
-                        fromIdx != null && toIdx != null -> SondyMotion.tabSlideEnter(if (toIdx >= fromIdx) 1 else -1)
-                        else -> SondyMotion.pushEnter()
-                    }
-                },
-                exitTransition = {
-                    val target = targetState.destination.route
-                    val initial = initialState.destination.route
-                    val fromIdx = tabOrder(initial)
-                    val toIdx = tabOrder(target)
-                    when {
-                        target == SondyRoutes.PLAYER -> SondyMotion.pushExit()
-                        fromIdx != null && toIdx != null -> SondyMotion.tabSlideExit(if (toIdx >= fromIdx) 1 else -1)
-                        else -> SondyMotion.pushExit()
-                    }
-                },
-                popEnterTransition = {
-                    val initial = initialState.destination.route
-                    val target = targetState.destination.route
-                    val fromIdx = tabOrder(initial)
-                    val toIdx = tabOrder(target)
-                    when {
-                        fromIdx != null && toIdx != null -> SondyMotion.tabSlideEnter(if (toIdx >= fromIdx) 1 else -1)
-                        else -> SondyMotion.popEnter()
-                    }
-                },
-                popExitTransition = {
-                    val initial = initialState.destination.route
-                    val target = targetState.destination.route
-                    val fromIdx = tabOrder(initial)
-                    val toIdx = tabOrder(target)
-                    when {
-                        initial == SondyRoutes.PLAYER -> SondyMotion.modalExit()
-                        fromIdx != null && toIdx != null -> SondyMotion.tabSlideExit(if (toIdx >= fromIdx) 1 else -1)
-                        else -> SondyMotion.popExit()
-                    }
-                },
-            ) {
             composable(SondyRoutes.HOME) {
                 HomeScreen(
                     uiState = uiState,
                     playerState = playerState,
-                    serverClock = viewModel.serverClock,
                     onOpenImport = launchDirectImport,
                     onLoadDebugSample = {
                         viewModel.createDebugSampleBook { bookId ->
                             navController.navigate(SondyRoutes.book(bookId))
                         }
                     },
-                    onOpenQuota = { navController.navigate(SondyRoutes.USAGE) },
-                    onOpenGenerating = { bookId -> navController.navigate(SondyRoutes.generating(bookId)) },
+                    onOpenGenerating = { navController.navigate(SondyRoutes.generating(it)) },
                     onPauseTask = { viewModel.pauseTask(it) },
                     onResumeTask = { viewModel.resumeTask(it) },
-                    onOpenBook = { bookId -> navController.navigate(SondyRoutes.book(bookId)) },
+                    onOpenBook = { navController.navigate(SondyRoutes.book(it)) },
                     onOpenPlayer = { bookId ->
-                        if (viewModel.playBookChapter(bookId)) {
+                        if (playerState.bookId == bookId && playerState.hasActiveTrack) {
+                            navController.navigate(SondyRoutes.PLAYER)
+                        } else if (viewModel.playBookChapter(bookId)) {
                             navController.navigate(SondyRoutes.PLAYER)
                         }
                     },
@@ -451,55 +435,48 @@ private fun SignedInScaffold(
                             restoreState = true
                         }
                     },
-                    onOpenAnnouncements = { navController.navigate(SondyRoutes.ANNOUNCEMENTS) },
                     onOpenVoices = { navController.navigate(SondyRoutes.VOICES) },
-                    onOpenSubscription = { navController.navigate(SondyRoutes.SUBSCRIPTION) },
+                    onOpenModels = { navController.navigate(SondyRoutes.MODELS) },
                 )
             }
 
             composable(SondyRoutes.LIBRARY) {
                 LibraryScreen(
                     uiState = uiState,
-                    hasMiniPlayer = showMiniPlayer,
-                    onToggleViewMode = { viewModel.setLibraryViewMode(it) },
+                    playerState = playerState,
                     onOpenImport = launchDirectImport,
-                    onLoadDebugSample = {
-                        viewModel.createDebugSampleBook { bookId ->
-                            navController.navigate(SondyRoutes.book(bookId))
-                        }
-                    },
-                    onOpenBook = { bookId -> navController.navigate(SondyRoutes.book(bookId)) },
-                    onReorderBooks = { orderedIds -> viewModel.reorderLibraryBooks(orderedIds) },
+                    onSetViewMode = { viewModel.setLibraryViewMode(it) },
+                    onOpenBook = { navController.navigate(SondyRoutes.book(it)) },
+                    onDeleteBook = { viewModel.deleteBook(it) },
+                    onReorderBooks = { viewModel.reorderLibraryBooks(it) },
                 )
             }
 
             composable(SondyRoutes.PROFILE) {
-                ProfileScreen(
+                ProfileHubScreen(
                     uiState = uiState,
-                    serverClock = viewModel.serverClock,
-                    onOpenSubscription = { navController.navigate(SondyRoutes.SUBSCRIPTION) },
-                    onOpenUsage = { navController.navigate(SondyRoutes.USAGE) },
-                    onOpenRedeem = {
-                        viewModel.loadOrders(false)
-                        navController.navigate(SondyRoutes.REDEEM)
-                    },
-                    onOpenOrders = {
-                        viewModel.loadOrders(false)
-                        navController.navigate(SondyRoutes.ORDERS)
-                    },
                     onOpenModels = { navController.navigate(SondyRoutes.MODELS) },
                     onOpenVoices = { navController.navigate(SondyRoutes.VOICES) },
-                    onOpenAnnouncements = { navController.navigate(SondyRoutes.ANNOUNCEMENTS) },
-                    onOpenSettings = { navController.navigate(SondyRoutes.SETTINGS) },
-                    onRefresh = { viewModel.refreshAllRemoteData() },
+                    onOpenGenerationSettings = { navController.navigate(SondyRoutes.GENERATION_SETTINGS) },
+                    onOpenStorage = { navController.navigate(SondyRoutes.STORAGE) },
+                    onOpenHelp = { navController.navigate(SondyRoutes.HELP) },
+                    onOpenAbout = { navController.navigate(SondyRoutes.ABOUT) },
+                    onSetTheme = { viewModel.setThemeMode(it) },
+                    onOpenExternalUrl = openExternalHttps,
                 )
             }
 
             composable(SondyRoutes.IMPORT) {
                 ImportTxtScreen(
                     onBack = { navController.popBackStack() },
-                    onImportUri = { uri, charset, onOk, onErr ->
-                        viewModel.importTxtUri(context, uri, charset, onOk, onErr)
+                    onImportFile = { uri, charset, onError ->
+                        viewModel.importTxtUri(
+                            context = context,
+                            uri = uri,
+                            charsetOption = charset,
+                            onImported = { navController.navigate(SondyRoutes.CREATE) },
+                            onError = onError,
+                        )
                     },
                     onLoadDebugSample = {
                         viewModel.createDebugSampleBook { bookId ->
@@ -508,7 +485,6 @@ private fun SignedInScaffold(
                             }
                         }
                     },
-                    onImportedSuccess = { navController.navigate(SondyRoutes.CREATE) },
                 )
             }
 
@@ -516,28 +492,28 @@ private fun SignedInScaffold(
                 CreateConfirmScreen(
                     uiState = uiState,
                     onBack = { navController.popBackStack() },
-                    onUpdateTitle = { viewModel.updateDraftTitle(it) },
+                    onTitleChange = { viewModel.updateDraftTitle(it) },
+                    onSelectionChange = { viewModel.updateDraftSelection(it) },
                     onAutoSplit = { viewModel.autoSplitDraftChapters() },
-                    onUpdateSelection = { viewModel.updateDraftSelection(it) },
-                    onUpdateMode = { viewModel.updateDraftNarrationMode(it) },
-                    onSelectVoice = { v -> viewModel.updateDraftNarratorVoice(v.providerVoiceId.ifBlank { v.voiceId }, v.name) },
+                    onNarrationModeChange = { viewModel.updateDraftNarrationMode(it) },
+                    onSelectVoice = { v -> viewModel.updateDraftNarratorVoice(v.providerVoiceId, v.name) },
                     onRandomizeCover = { viewModel.randomizeDraftCover() },
-                    onImportCover = { uri ->
-                        viewModel.startCoverCrop(uri, targetBookId = null)
-                        navController.navigate(SondyRoutes.COVER_CROP)
+                    onPickCoverImage = {
+                        coverPickerBookId = null
+                        coverPicker.launch("image/*")
                     },
                     onOpenModels = { navController.navigate(SondyRoutes.MODELS) },
-                    onConfirmStart = {
+                    onConfirmCreate = {
                         viewModel.confirmCreateBook(
                             onSavedAndQueued = { bookId ->
                                 navController.navigate(SondyRoutes.generating(bookId)) {
-                                    popUpTo(SondyRoutes.HOME)
+                                    popUpTo(SondyRoutes.HOME) { inclusive = false }
                                 }
                             },
                             onSavedEngineDisabled = { bookId, msg ->
                                 viewModel.showToast(msg)
                                 navController.navigate(SondyRoutes.book(bookId)) {
-                                    popUpTo(SondyRoutes.HOME)
+                                    popUpTo(SondyRoutes.HOME) { inclusive = false }
                                 }
                             },
                         )
@@ -551,59 +527,66 @@ private fun SignedInScaffold(
             ) { entry ->
                 val bookId = entry.arguments?.getString("bookId").orEmpty()
                 val item = uiState.books.firstOrNull { it.book.bookId == bookId }
-                val roles by viewModel.observeRolesForBook(bookId).collectAsState(initial = emptyList())
+                val roles by remember(bookId) { viewModel.observeRolesForBook(bookId) }.collectAsState(initial = emptyList())
                 BookDetailScreen(
                     item = item,
                     roles = roles,
                     voices = uiState.voices,
                     auditionVoiceId = auditionVoiceId,
+                    playerState = playerState,
                     chapterArtifacts = uiState.chapterArtifacts,
                     chapterLiveProgress = chapterLiveProgress,
-                    playerState = playerState,
-                    hasMiniPlayer = showMiniPlayer,
                     onBack = { navController.popBackStack() },
-                    onOpenGenerating = { navController.navigate(SondyRoutes.generating(it)) },
-                    onOpenChapterWorkbench = { bId, chId ->
-                        viewModel.openChapterWorkbench(bId, chId)
-                        navController.navigate(SondyRoutes.chapter(bId, chId))
-                    },
-                    onSmartListen = { bId, chId ->
-                        viewModel.startSmartListen(bId, chId) {
-                            navController.navigate(SondyRoutes.PLAYER)
-                        }
-                    },
-                    onStartChapters = { targetBookId, chIds ->
-                        viewModel.startCustomGeneration(
-                            bookId = targetBookId,
-                            chapterIds = chIds,
-                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.FULL,
-                            forceReparse = false,
+                    onSmartListen = { targetChapterId ->
+                        viewModel.startSmartListen(
+                            bookId = bookId,
+                            targetChapterId = targetChapterId,
+                            onPlayNow = { navController.navigate(SondyRoutes.PLAYER) },
+                            onNeedModelConfig = { navController.navigate(SondyRoutes.MODELS) },
                         )
                     },
-                    onPauseTask = { viewModel.pauseTask(it) },
-                    onResumeTask = { viewModel.resumeTask(it) },
-                    onPlayChapter = { bId, chId ->
-                        if (viewModel.playBookChapter(bId, chId)) {
+                    onPlayChapter = { chId ->
+                        if (viewModel.playBookChapter(bookId, chId)) {
                             navController.navigate(SondyRoutes.PLAYER)
                         }
                     },
-                    onRetryChapter = { tId, chId -> viewModel.retryChapter(tId, chId) },
-                    onOpenRoles = { navController.navigate(SondyRoutes.roles(it)) },
-                    onUpdateNarrationMode = { bId, mode -> viewModel.updateBookNarrationMode(bId, mode) },
-                    onAssignNarrator = { bId, v -> viewModel.assignNarratorVoice(bId, v) },
-                    onToggleVoiceAudition = { v -> viewModel.toggleVoiceAudition(v) },
-                    onRandomizeCover = { viewModel.randomizeBookCover(it) },
-                    onImportCoverImage = { uri ->
-                        viewModel.startCoverCrop(uri, targetBookId = bookId)
-                        navController.navigate(SondyRoutes.COVER_CROP)
+                    onOpenChapterWorkbench = { chId ->
+                        viewModel.openChapterWorkbench(bookId, chId)
+                        navController.navigate(SondyRoutes.chapter(bookId, chId))
                     },
-                    onRenameBook = { id, title -> viewModel.renameBook(id, title) },
-                    onExportAudioToUri = { format, destUri ->
-                        viewModel.exportBookAudioToUri(context, bookId, format, destUri) { _, msg ->
-                            viewModel.showToast(msg)
-                        }
+                    onStartCustomGeneration = { chapterIds, mode, forceReparse ->
+                        viewModel.startCustomGeneration(
+                            bookId = bookId,
+                            chapterIds = chapterIds,
+                            mode = mode,
+                            forceReparse = forceReparse,
+                            onNeedModelConfig = { navController.navigate(SondyRoutes.MODELS) },
+                        )
                     },
-                    onDeleteBook = { viewModel.deleteBook(it) },
+                    onUpdateNarrationMode = { mode -> viewModel.updateBookNarrationMode(bookId, mode) },
+                    onAssignNarrator = { bid, voice -> viewModel.assignNarratorVoice(bid, voice) },
+                    onToggleVoiceAudition = { voice -> viewModel.toggleVoiceAudition(voice) },
+                    onOpenGenerating = { navController.navigate(SondyRoutes.generating(bookId)) },
+                    onPauseTask = { viewModel.pauseTask(it) },
+                    onResumeTask = { viewModel.resumeTask(it) },
+                    onOpenRoles = { navController.navigate(SondyRoutes.roles(bookId)) },
+                    onRename = { viewModel.renameBook(bookId, it) },
+                    onRandomizeCover = { viewModel.randomizeBookCover(bookId) },
+                    onPickCoverImage = {
+                        coverPickerBookId = bookId
+                        coverPicker.launch("image/*")
+                    },
+                    onExportAudio = { format ->
+                        val safeTitle = (item?.book?.title ?: "sondy_audiobook")
+                            .replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
+                            .take(48)
+                        pendingAudioExport = bookId to format
+                        audioExportLauncher.launch("$safeTitle.${format.extension}")
+                    },
+                    onDeleteBook = {
+                        viewModel.deleteBook(bookId)
+                        navController.popBackStack()
+                    },
                 )
             }
 
@@ -616,56 +599,57 @@ private fun SignedInScaffold(
             ) { entry ->
                 val bookId = entry.arguments?.getString("bookId").orEmpty()
                 val chapterId = entry.arguments?.getString("chapterId").orEmpty()
-                val bookItem = uiState.books.firstOrNull { it.book.bookId == bookId }
-                val latestState = bookItem?.latestTask?.taskState
-                val isBookBusy = latestState == sondy.fasite.bluebridge.engine.TaskState.RUNNING.name ||
-                    latestState == sondy.fasite.bluebridge.engine.TaskState.QUEUED.name
                 LaunchedEffect(bookId, chapterId) {
                     if (uiState.chapterWorkbench?.chapterId != chapterId) {
                         viewModel.openChapterWorkbench(bookId, chapterId)
                     }
                 }
-                DisposableEffect(chapterId) {
-                    onDispose { viewModel.stopVoiceAudition() }
-                }
                 ChapterWorkbenchScreen(
-                    workbench = uiState.chapterWorkbench?.takeIf { it.chapterId == chapterId },
+                    workbench = uiState.chapterWorkbench,
                     loading = uiState.workbenchLoading,
                     liveProgress = chapterLiveProgress[chapterId],
-                    auditionVoiceId = auditionVoiceId,
                     auditioningSegmentId = uiState.auditioningSegmentId,
-                    isTaskBusyForBook = isBookBusy,
-                    hasMiniPlayer = showMiniPlayer,
+                    playingKey = auditionVoiceId,
                     onBack = {
                         viewModel.closeChapterWorkbench()
                         navController.popBackStack()
                     },
-                    onGenerateChapter = {
+                    onParseScript = { forceReparse ->
                         viewModel.startCustomGeneration(
                             bookId = bookId,
                             chapterIds = listOf(chapterId),
-                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.FULL,
-                            forceReparse = false,
+                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.PARSE_ONLY,
+                            forceReparse = forceReparse,
+                            onNeedModelConfig = { navController.navigate(SondyRoutes.MODELS) },
                         )
                     },
-                    onPlayWholeChapter = {
+                    onSynthesizeChapter = {
+                        viewModel.startCustomGeneration(
+                            bookId = bookId,
+                            chapterIds = listOf(chapterId),
+                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.RENDER_ONLY,
+                            forceReparse = false,
+                            onNeedModelConfig = { navController.navigate(SondyRoutes.MODELS) },
+                        )
+                    },
+                    onPlayFullChapter = {
                         if (viewModel.playBookChapter(bookId, chapterId)) {
                             navController.navigate(SondyRoutes.PLAYER)
                         }
                     },
-                    onPlayAllCachedSegments = {
-                        viewModel.playWorkbenchCachedSegments(bookId, chapterId)
+                    onPlayCachedSegments = { startSegId ->
+                        viewModel.playWorkbenchCachedSegments(bookId, chapterId, startSegId)
                     },
                     onAuditionSegment = { segId, forceRegen ->
                         viewModel.auditionWorkbenchSegment(bookId, chapterId, segId, forceRegen)
                     },
-                    onSaveSegmentEdit = { segId, spkId, emo, txt ->
-                        viewModel.updateWorkbenchSegment(bookId, chapterId, segId, spkId, emo, txt)
+                    onUpdateSegment = { segId, speakerId, emotion, newText ->
+                        viewModel.updateWorkbenchSegment(bookId, chapterId, segId, speakerId, emotion, newText)
                     },
-                    onAddCharacterAndAssign = { segId, name, cat, emo ->
-                        viewModel.addCharacterAndAssignSegment(bookId, chapterId, segId, name, cat, emo)
+                    onAddCharacterAndAssign = { segId, name, voiceCat, emotion ->
+                        viewModel.addCharacterAndAssignSegment(bookId, chapterId, segId, name, voiceCat, emotion)
                     },
-                    onOpenRoles = { navController.navigate(SondyRoutes.roles(bookId)) },
+                    onStopAudition = { viewModel.stopVoiceAudition() },
                 )
             }
 
@@ -675,29 +659,23 @@ private fun SignedInScaffold(
             ) { entry ->
                 val bookId = entry.arguments?.getString("bookId").orEmpty()
                 val item = uiState.books.firstOrNull { it.book.bookId == bookId }
-                val roles by viewModel.observeRolesForBook(bookId).collectAsState(initial = emptyList())
-                GeneratingTaskScreen(
+                GeneratingScreen(
                     item = item,
-                    roles = roles,
                     chapterLiveProgress = chapterLiveProgress,
-                    isOffline = uiState.isOffline,
-                    serverClock = viewModel.serverClock,
                     onBack = { navController.popBackStack() },
                     onPause = { viewModel.pauseTask(it) },
                     onResume = { viewModel.resumeTask(it) },
-                    onRetryChapter = { tId, chId -> viewModel.retryChapter(tId, chId) },
+                    onRetryChapter = { taskId, chId -> viewModel.retryChapter(taskId, chId) },
                     onCancel = { viewModel.cancelTask(it) },
-                    onPlayChapter = { bId, chId ->
-                        if (viewModel.playBookChapter(bId, chId)) {
+                    onPlayChapter = { bid, chId ->
+                        if (viewModel.playBookChapter(bid, chId)) {
                             navController.navigate(SondyRoutes.PLAYER)
                         }
                     },
-                    onOpenBook = { navController.navigate(SondyRoutes.book(it)) },
-                    onOpenChapterWorkbench = { bId, chId ->
-                        viewModel.openChapterWorkbench(bId, chId)
-                        navController.navigate(SondyRoutes.chapter(bId, chId))
+                    onOpenChapterWorkbench = { chId ->
+                        viewModel.openChapterWorkbench(bookId, chId)
+                        navController.navigate(SondyRoutes.chapter(bookId, chId))
                     },
-                    onOpenRoles = { navController.navigate(SondyRoutes.roles(it)) },
                 )
             }
 
@@ -707,173 +685,127 @@ private fun SignedInScaffold(
             ) { entry ->
                 val bookId = entry.arguments?.getString("bookId").orEmpty()
                 val item = uiState.books.firstOrNull { it.book.bookId == bookId }
-                val roles by viewModel.observeRolesForBook(bookId).collectAsState(initial = emptyList())
+                val roles by remember(bookId) { viewModel.observeRolesForBook(bookId) }.collectAsState(initial = emptyList())
                 BookRolesScreen(
                     item = item,
                     roles = roles,
                     voices = uiState.voices,
                     auditionVoiceId = auditionVoiceId,
                     onBack = { navController.popBackStack() },
-                    onAssignNarrator = { v -> viewModel.assignNarratorVoice(bookId, v) },
-                    onAssignRole = { bindId, rName, v -> viewModel.assignRoleVoice(bookId, bindId, rName, v) },
-                    onToggleVoiceAudition = { v -> viewModel.toggleVoiceAudition(v) },
+                    onAssignNarrator = { viewModel.assignNarratorVoice(bookId, it) },
+                    onAssignRole = { bindingId, roleName, voice ->
+                        viewModel.assignRoleVoice(bookId, bindingId, roleName, voice)
+                    },
+                    onToggleVoiceAudition = { viewModel.toggleVoiceAudition(it) },
                     onOpenVoicesLibrary = { navController.navigate(SondyRoutes.VOICES) },
                 )
             }
 
             composable(SondyRoutes.PLAYER) {
-                val activeBookChapters = uiState.books
-                    .firstOrNull { it.book.bookId == playerState.bookId }
-                    ?.chapters
-                    .orEmpty()
-                FullPlayerScreen(
+                PlayerScreen(
                     playerState = playerState,
-                    allBookChapters = activeBookChapters,
-                    onDismiss = { navController.popBackStack() },
-                    onOpenBook = { bId ->
-                        navController.navigate(SondyRoutes.book(bId)) {
-                            popUpTo(SondyRoutes.PLAYER) { inclusive = true }
-                        }
-                    },
-                    onOpenRoles = { bId ->
-                        navController.navigate(SondyRoutes.roles(bId))
-                    },
-                    onSmartListenChapter = { bId, chId ->
-                        viewModel.startSmartListen(bId, chId)
-                    },
+                    onBack = { navController.popBackStack() },
                     onTogglePlay = { app.audioPlayer.togglePlayPause() },
                     onSeekTo = { app.audioPlayer.seekTo(it) },
                     onSeekBy = { app.audioPlayer.seekBy(it) },
-                    onPrevChapter = { app.audioPlayer.previousChapter() },
-                    onNextChapter = { app.audioPlayer.nextChapter() },
-                    onSelectSpeed = {
-                        app.audioPlayer.setSpeed(it)
-                        viewModel.showToast("${it}× 倍速")
+                    onPrevious = { app.audioPlayer.previousChapter() },
+                    onNext = { app.audioPlayer.nextChapter() },
+                    onSelectChapter = { chId ->
+                        val bid = playerState.bookId
+                        if (bid.isNotBlank()) viewModel.playBookChapter(bid, chId)
                     },
-                    onSelectSleepTimer = { mins ->
-                        app.audioPlayer.setSleepTimerMinutes(mins)
-                        viewModel.showToast(if (mins == null) "已关闭定时" else "$mins 分钟后暂停")
-                    },
-                    onSelectQueueChapter = { app.audioPlayer.selectQueueChapter(it) },
-                )
-            }
-
-            composable(SondyRoutes.SUBSCRIPTION) {
-                LaunchedEffect(Unit) { viewModel.refreshQuotaFromServer() }
-                SubscriptionCenterScreen(
-                    uiState = uiState,
-                    serverClock = viewModel.serverClock,
-                    onBack = { navController.popBackStack() },
-                    onRefresh = { viewModel.refreshCommerceData() },
-                    onOpenUsage = { navController.navigate(SondyRoutes.USAGE) },
-                    onOpenOrders = {
-                        viewModel.loadOrders(false)
-                        navController.navigate(SondyRoutes.ORDERS)
-                    },
-                    onOpenRedeem = {
-                        viewModel.loadOrders(false)
-                        navController.navigate(SondyRoutes.REDEEM)
-                    },
-                    onStartCheckout = { action, plan ->
-                        viewModel.startCheckout(action, plan)
-                        navController.navigate(SondyRoutes.CHECKOUT)
-                    },
-                )
-            }
-
-            composable(SondyRoutes.CHECKOUT) {
-                CheckoutScreen(
-                    uiState = uiState,
-                    serverClock = viewModel.serverClock,
-                    onBack = {
-                        viewModel.clearCheckout()
-                        navController.popBackStack()
-                    },
-                    onRetryQuote = {
-                        uiState.checkout?.let { viewModel.startCheckout(it.action, it.targetPlan) }
-                    },
-                    onSubmitRedemption = { code, onCompleted ->
-                        viewModel.submitRedemptionPayment(code, onCompleted)
-                    },
-                    onRefreshOrderStatus = { onCompleted ->
-                        viewModel.refreshCheckoutOrderStatus(onCompleted)
-                    },
-                    onDone = {
-                        viewModel.clearCheckout()
-                        navController.popBackStack()
-                    },
-                )
-            }
-
-            composable(SondyRoutes.ORDERS) {
-                OrdersHistoryScreen(
-                    uiState = uiState,
-                    serverClock = viewModel.serverClock,
-                    onBack = { navController.popBackStack() },
-                    onRefresh = { viewModel.loadOrders(false) },
-                    onLoadMore = { viewModel.loadOrders(true) },
-                    onResumeOrder = { ord ->
-                        viewModel.resumeExistingOrderForPayment(ord)
-                        navController.navigate(SondyRoutes.CHECKOUT)
-                    },
-                    onRefreshOrder = { viewModel.refreshSingleOrder(it) },
-                    onCancelOrder = { viewModel.cancelPendingOrder(it) },
-                )
-            }
-
-            composable(SondyRoutes.USAGE) {
-                LaunchedEffect(Unit) { viewModel.refreshQuotaFromServer() }
-                UsageQuotaScreen(
-                    uiState = uiState,
-                    serverClock = viewModel.serverClock,
-                    onBack = { navController.popBackStack() },
-                    onOpenSubscription = { navController.navigate(SondyRoutes.SUBSCRIPTION) },
-                    onRefresh = {
-                        viewModel.refreshQuotaFromServer()
-                        viewModel.refreshAllRemoteData()
-                    },
-                )
-            }
-
-            composable(SondyRoutes.REDEEM) {
-                RedeemEntryScreen(
-                    uiState = uiState,
-                    onBack = { navController.popBackStack() },
-                    onRefresh = { viewModel.refreshCommerceData() },
-                    onOpenSubscription = { navController.navigate(SondyRoutes.SUBSCRIPTION) },
-                    onStartCheckout = { action, plan ->
-                        viewModel.startCheckout(action, plan)
-                        navController.navigate(SondyRoutes.CHECKOUT)
-                    },
-                    onOpenOrderCheckout = { ord ->
-                        viewModel.resumeExistingOrderForPayment(ord)
-                        navController.navigate(SondyRoutes.CHECKOUT)
-                    },
-                    onCancelOrder = { viewModel.cancelPendingOrder(it) },
+                    onSetSpeed = { app.audioPlayer.setSpeed(it) },
+                    onSetSleepTimer = { app.audioPlayer.setSleepTimerMinutes(it) },
                 )
             }
 
             composable(SondyRoutes.VOICES) {
-                DisposableEffect(Unit) {
-                    onDispose { viewModel.stopVoiceAudition() }
-                }
                 VoicesScreen(
-                    voices = uiState.voices,
+                    activePack = uiState.activeVoicePack,
+                    allPackCount = uiState.voicePacks.size,
+                    selectedTtsAdapter = uiState.selectedTtsProfile?.adapter,
                     auditionVoiceId = auditionVoiceId,
-                    hasMore = !uiState.voicesNextCursor.isNullOrBlank(),
-                    loadingMore = uiState.loadingMoreVoices,
-                    onBack = { navController.popBackStack() },
+                    auditioningCustomVoiceId = uiState.auditioningCustomVoiceId,
+                    onBack = {
+                        viewModel.stopVoiceAudition()
+                        navController.popBackStack()
+                    },
                     onToggleAudition = { viewModel.toggleVoiceAudition(it) },
-                    onRefresh = { viewModel.refreshPublicRemoteData() },
-                    onLoadMore = { viewModel.loadMoreVoices() },
+                    onOpenVoicePacks = { navController.navigate(SondyRoutes.VOICE_PACKS) },
+                )
+            }
+
+            composable(SondyRoutes.VOICE_PACKS) {
+                VoicePacksScreen(
+                    packs = uiState.voicePacks,
+                    activePackId = uiState.activeVoicePackId,
+                    isBuiltinPack = { viewModel.isBuiltinPackId(it) },
+                    onBack = { navController.popBackStack() },
+                    onSelectPack = { viewModel.selectVoicePack(it) },
+                    onOpenPackDetail = { navController.navigate(SondyRoutes.voicePackDetail(it)) },
+                    onCreatePack = { name, author, desc, provider, models ->
+                        viewModel.createVoicePack(name, author, desc, provider, models) { newId ->
+                            navController.navigate(SondyRoutes.voicePackDetail(newId))
+                        }
+                    },
+                    onDuplicatePack = { srcId, newName ->
+                        viewModel.duplicateVoicePackAsCustom(srcId, newName) { newId ->
+                            navController.navigate(SondyRoutes.voicePackDetail(newId))
+                        }
+                    },
+                    onDeletePack = { viewModel.deleteVoicePack(it) },
+                    onImportVoicePack = {
+                        voicePackImporter.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+                    },
+                    onExportVoicePack = { pack ->
+                        pendingExportVoicePack = pack
+                        val safeName = pack.name.replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_").take(48)
+                        voicePackExporter.launch("$safeName${SondyVoicePack.FILE_EXTENSION}")
+                    },
+                    onShareVoicePack = shareVoicePack,
+                )
+            }
+
+            composable(
+                route = SondyRoutes.VOICE_PACK_DETAIL,
+                arguments = listOf(navArgument("packId") { type = NavType.StringType }),
+            ) { entry ->
+                val packId = entry.arguments?.getString("packId").orEmpty()
+                val pack = uiState.voicePacks.firstOrNull { it.id == packId }
+                VoicePackDetailScreen(
+                    pack = pack,
+                    isBuiltin = viewModel.isBuiltinPackId(packId),
+                    auditionVoiceId = auditionVoiceId,
+                    auditioningCustomVoiceId = uiState.auditioningCustomVoiceId,
+                    onBack = {
+                        viewModel.stopVoiceAudition()
+                        navController.popBackStack()
+                    },
+                    onToggleAudition = { viewModel.toggleVoiceAudition(it) },
+                    onUpdateMeta = { name, author, desc, provider, models ->
+                        viewModel.updateVoicePackMeta(packId, name, author, desc, provider, models)
+                    },
+                    onSaveVoice = { existingId, voiceEntry ->
+                        viewModel.saveVoiceInPack(packId, existingId, voiceEntry)
+                    },
+                    onDeleteVoice = { voiceId -> viewModel.deleteVoiceInPack(packId, voiceId) },
+                    onDuplicatePack = {
+                        if (pack != null) {
+                            viewModel.duplicateVoicePackAsCustom(pack.id, "${pack.name} · 自定义") { newId ->
+                                navController.navigate(SondyRoutes.voicePackDetail(newId)) {
+                                    popUpTo(SondyRoutes.VOICE_PACKS) { inclusive = false }
+                                }
+                            }
+                        }
+                    },
+                    onSharePack = { if (pack != null) shareVoicePack(pack) },
                 )
             }
 
             composable(SondyRoutes.MODELS) {
-                CustomModelsScreen(
+                ModelsScreen(
                     uiState = uiState,
                     onBack = { navController.popBackStack() },
-                    onOpenSubscription = { navController.navigate(SondyRoutes.SUBSCRIPTION) },
                     onSelectProfile = { kind, id -> viewModel.selectModelProfile(kind, id) },
                     onTestConnection = { id, kind, url, model, adapter, key, cb ->
                         viewModel.testCustomModelConnection(id, kind, url, model, adapter, key, cb)
@@ -885,215 +817,125 @@ private fun SignedInScaffold(
                 )
             }
 
-            composable(SondyRoutes.SETTINGS) {
-                SettingsScreen(
+            composable(SondyRoutes.GENERATION_SETTINGS) {
+                GenerationSettingsScreen(
                     uiState = uiState,
                     onBack = { navController.popBackStack() },
-                    onSetTheme = { viewModel.setThemeMode(it) },
+                    onSetDefaultNarrationMode = { viewModel.setDefaultNarrationMode(it) },
+                    onSetAutoPlayOnReady = { viewModel.setAutoPlayOnReady(it) },
+                    onSetDefaultPlaybackSpeed = { viewModel.setDefaultPlaybackSpeed(it) },
+                )
+            }
+
+            composable(SondyRoutes.STORAGE) {
+                StorageManagementScreen(
+                    uiState = uiState,
+                    onBack = { navController.popBackStack() },
                     onClearCache = { viewModel.clearLocalCache() },
                     onDeleteAllBooks = { viewModel.deleteAllBooks() },
-                    onCheckUpdates = { viewModel.checkForUpdates(it) },
-                    onOpenDownloadUrl = openExternalHttps,
+                )
+            }
+
+            composable(SondyRoutes.HELP) {
+                HelpGuideScreen(
+                    onBack = { navController.popBackStack() },
                     onOpenModels = { navController.navigate(SondyRoutes.MODELS) },
-                    onOpenRedeem = {
-                        viewModel.loadOrders(false)
-                        navController.navigate(SondyRoutes.REDEEM)
-                    },
-                    onOpenAbout = { navController.navigate(SondyRoutes.ABOUT) },
-                    onOpenPrivacy = { navController.navigate(SondyRoutes.PRIVACY) },
-                    onOpenTerms = { navController.navigate(SondyRoutes.TERMS) },
-                    onLogout = { viewModel.logout() },
+                    onOpenVoices = { navController.navigate(SondyRoutes.VOICE_PACKS) },
+                    onReplayOnboarding = { viewModel.reopenOnboarding() },
+                    onOpenExternalUrl = openExternalHttps,
                 )
             }
 
             composable(SondyRoutes.ABOUT) {
                 AboutScreen(
-                    uiState = uiState,
                     onBack = { navController.popBackStack() },
-                    onOpenTerms = { navController.navigate(SondyRoutes.TERMS) },
+                    onOpenCredits = { navController.navigate(SondyRoutes.CREDITS) },
                     onOpenPrivacy = { navController.navigate(SondyRoutes.PRIVACY) },
+                    onOpenExternalUrl = openExternalHttps,
+                    onCheckUpdates = { cb -> viewModel.checkForUpdates(cb) },
                 )
             }
 
-            composable(SondyRoutes.TERMS) {
-                LegalDocumentScreen(
-                    document = SondyLegalDocuments.termsOfService,
+            composable(SondyRoutes.CREDITS) {
+                OpenSourceCreditsScreen(
                     onBack = { navController.popBackStack() },
+                    onOpenUrl = openExternalHttps,
                 )
             }
 
             composable(SondyRoutes.PRIVACY) {
                 LegalDocumentScreen(
-                    document = SondyLegalDocuments.privacyPolicy,
-                    onBack = { navController.popBackStack() },
-                )
-            }
-
-            composable(SondyRoutes.ANNOUNCEMENTS) {
-                AnnouncementsScreen(
-                    uiState = uiState,
-                    serverClock = viewModel.serverClock,
+                    document = SondyOpenSourceCatalog.privacyDocument,
                     onBack = { navController.popBackStack() },
                 )
             }
 
             composable(SondyRoutes.COVER_CROP) {
-                CoverCropScreen(
-                    sourceUri = uiState.pendingCoverCrop?.sourceUri,
-                    onDecodeBitmap = { uri -> viewModel.decodeCoverCropBitmap(context, uri) },
-                    onCancel = {
-                        viewModel.cancelCoverCrop()
-                        navController.popBackStack()
-                    },
-                    onConfirmCrop = { bitmap, leftFrac, topFrac, widthFrac, heightFrac ->
-                        viewModel.applyCroppedCover(
-                            sourceBitmap = bitmap,
-                            leftFrac = leftFrac,
-                            topFrac = topFrac,
-                            widthFrac = widthFrac,
-                            heightFrac = heightFrac,
-                        ) {
+                val pending = uiState.pendingCoverCrop
+                if (pending == null) {
+                    LaunchedEffect(Unit) { navController.popBackStack() }
+                } else {
+                    CoverCropScreen(
+                        sourceUri = pending.sourceUri,
+                        decodeBitmap = { uri -> viewModel.decodeCoverCropBitmap(context, uri) },
+                        onCancel = {
+                            viewModel.cancelCoverCrop()
                             navController.popBackStack()
-                        }
-                    },
-                )
+                        },
+                        onConfirmCrop = { bitmap, left, top, width, height ->
+                            viewModel.applyCroppedCover(bitmap, left, top, width, height) {
+                                navController.popBackStack()
+                            }
+                        },
+                    )
+                }
             }
         }
-        }
 
-        // Mini-Player (smooth animated entrance/exit)
+        // Persistent Mini Player
         AnimatedVisibility(
             visible = showMiniPlayer,
-            enter = SondyMotion.dockEnter(),
-            exit = SondyMotion.dockExit(),
+            enter = fadeIn(tween(180)) + slideInVertically(tween(240, easing = SondyMotion.Emphasized)) { it },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = if (showDock) 86.dp else 16.dp),
+                .padding(bottom = if (showDock) 82.dp else 14.dp, start = 16.dp, end = 16.dp),
         ) {
-            playerState.cover?.let { activeCover ->
-                SondyMiniPlayer(
-                    bookTitle = playerState.bookTitle,
-                    chapterLabel = "第 ${playerState.chapterIndex} 章 · ${playerState.chapterTitle}",
-                    cover = activeCover,
+            playerState.cover?.let { cover ->
+                SondyMiniPlayerBar(
+                    title = playerState.bookTitle,
+                    subtitle = playerState.chapterTitle.ifBlank { "第 ${playerState.chapterIndex} 章" },
+                    cover = cover,
                     isPlaying = playerState.isPlaying,
-                    progress = playerState.progress,
-                    onOpenPlayer = { navController.navigate(SondyRoutes.PLAYER) },
+                    progress = if (playerState.durationMs > 0L) {
+                        (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else 0f,
+                    onClick = { navController.navigate(SondyRoutes.PLAYER) },
                     onTogglePlay = { app.audioPlayer.togglePlayPause() },
-                    onPrevious = {
-                        if (app.audioPlayer.previousChapter()) viewModel.showToast("上一章")
-                    },
-                    onNext = {
-                        if (app.audioPlayer.nextChapter()) viewModel.showToast("下一章")
-                    },
                 )
             }
         }
 
-        // Floating M3 Expressive Dock (smooth spring entrance/exit on root tabs)
-        var lastKnownTab by remember { mutableStateOf(MainTab.HOME) }
-        if (currentTab != null) lastKnownTab = currentTab
-        AnimatedVisibility(
-            visible = showDock && currentTab != null,
-            enter = SondyMotion.dockEnter(),
-            exit = SondyMotion.dockExit(),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            SondyFloatingDock(
-                currentTab = lastKnownTab,
-                onSelectTab = { tab ->
-                    navController.navigate(tab.route) {
-                        popUpTo(SondyRoutes.HOME) { saveState = true }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
-                },
-                onCreateClick = launchDirectImport,
-            )
-        }
-    }
-}
-
-/**
- * Unseen Announcement Modal Dialog:
- * - Shown once per announcement ID.
- * - Background tap and back-press dismissal are disabled.
- * - Primary confirm button is locked for 3 seconds to prevent accidental instant skipping.
- */
-@Composable
-private fun AnnouncementBlockingModal(
-    announcement: sondy.fasite.bluebridge.network.dto.AnnouncementDto,
-    dateLabel: String,
-    onConfirmRead: () -> Unit,
-) {
-    val colors = SondyTheme.colors
-    val type = SondyTheme.typography
-
-    Dialog(
-        onDismissRequest = onConfirmRead,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
-            usePlatformDefaultWidth = false,
-        ),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = colors.surface2,
-            border = BorderStroke(1.dp, colors.line2),
-            shadowElevation = 16.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+        // Floating Bottom Navigation Dock
+        if (showDock && currentTab != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 14.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SondyBadge(text = "公告", tone = BadgeTone.ACCENT)
-                    if (dateLabel.isNotBlank() && dateLabel != "—") {
-                        Text(text = dateLabel, style = type.caption, color = colors.ink3)
-                    }
-                }
-
-                Text(
-                    text = announcement.title,
-                    fontFamily = type.serifFamily,
-                    fontSize = 22.sp,
-                    lineHeight = 28.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.ink,
-                )
-
-                HorizontalDivider(color = colors.line)
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 300.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        text = announcement.body,
-                        style = type.body.copy(fontSize = 14.5.sp, lineHeight = 23.sp),
-                        color = colors.ink2,
-                    )
-                }
-
-                Spacer(Modifier.height(2.dp))
-
-                SondyButton(
-                    text = "我知道了",
-                    style = ButtonStyle.PRIMARY,
-                    height = 48.dp,
-                    onClick = onConfirmRead,
-                    modifier = Modifier.fillMaxWidth(),
+                SondyFloatingDock(
+                    currentTab = currentTab,
+                    onSelectTab = { tab ->
+                        navController.navigate(tab.route) {
+                            popUpTo(SondyRoutes.HOME) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
                 )
             }
         }

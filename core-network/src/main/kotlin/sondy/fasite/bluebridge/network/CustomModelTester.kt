@@ -12,6 +12,98 @@ import java.util.concurrent.TimeUnit
 
 enum class CustomModelKind { LLM, TTS }
 
+data class ModelProviderPreset(
+    val id: String,
+    val kind: CustomModelKind,
+    val displayName: String,
+    val subtitle: String,
+    val baseUrl: String,
+    val defaultModel: String,
+    val adapter: String,
+    val requiresApiKey: Boolean = true,
+)
+
+object ModelProviderPresets {
+    val LLM_PRESETS: List<ModelProviderPreset> = listOf(
+        ModelProviderPreset(
+            id = "preset_deepseek",
+            kind = CustomModelKind.LLM,
+            displayName = "DeepSeek",
+            subtitle = "性价比高，中文小说剧本标注表现稳定",
+            baseUrl = "https://api.deepseek.com/v1",
+            defaultModel = "deepseek-chat",
+            adapter = "openai",
+        ),
+        ModelProviderPreset(
+            id = "preset_dashscope_llm",
+            kind = CustomModelKind.LLM,
+            displayName = "阿里云百炼 · 通义千问",
+            subtitle = "与千问语音同平台，一个密钥即可同时驱动",
+            baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            defaultModel = "qwen-plus",
+            adapter = "openai",
+        ),
+        ModelProviderPreset(
+            id = "preset_siliconflow",
+            kind = CustomModelKind.LLM,
+            displayName = "硅基流动 SiliconFlow",
+            subtitle = "OpenAI 兼容接口，支持多种开源模型",
+            baseUrl = "https://api.siliconflow.cn/v1",
+            defaultModel = "deepseek-ai/DeepSeek-V3",
+            adapter = "openai",
+        ),
+        ModelProviderPreset(
+            id = "preset_openai_llm",
+            kind = CustomModelKind.LLM,
+            displayName = "OpenAI",
+            subtitle = "官方 Chat Completions API",
+            baseUrl = "https://api.openai.com/v1",
+            defaultModel = "gpt-4o-mini",
+            adapter = "openai",
+        ),
+        ModelProviderPreset(
+            id = "preset_ollama",
+            kind = CustomModelKind.LLM,
+            displayName = "本地 Ollama",
+            subtitle = "局域网/本机开源大模型，无需云端密钥",
+            baseUrl = "http://localhost:11434/v1",
+            defaultModel = "qwen2.5:7b",
+            adapter = "openai",
+            requiresApiKey = false,
+        ),
+    )
+
+    val TTS_PRESETS: List<ModelProviderPreset> = listOf(
+        ModelProviderPreset(
+            id = "preset_qwen_tts",
+            kind = CustomModelKind.TTS,
+            displayName = "阿里云百炼 · 千问语音",
+            subtitle = "内置 54 款精选有声书音色，多情感表现优秀",
+            baseUrl = "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+            defaultModel = "qwen-audio-3.0-tts-flash",
+            adapter = "qwen",
+        ),
+        ModelProviderPreset(
+            id = "preset_openai_tts",
+            kind = CustomModelKind.TTS,
+            displayName = "OpenAI TTS",
+            subtitle = "兼容标准 /v1/audio/speech 语音接口",
+            baseUrl = "https://api.openai.com/v1",
+            defaultModel = "tts-1",
+            adapter = "openai",
+        ),
+        ModelProviderPreset(
+            id = "preset_fish_tts",
+            kind = CustomModelKind.TTS,
+            displayName = "Fish Audio",
+            subtitle = "高表现力多语种语音合成服务",
+            baseUrl = "https://api.fish.audio/v1/tts",
+            defaultModel = "s1",
+            adapter = "fish",
+        ),
+    )
+}
+
 data class ModelTestResult(
     val success: Boolean,
     val httpStatus: Int,

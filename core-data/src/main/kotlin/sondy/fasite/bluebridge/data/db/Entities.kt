@@ -200,3 +200,19 @@ data class ChapterArtifactEntity(
     val audioStatus: String = "PENDING", // PENDING, SYNTHESIZING, DONE, FAILED
     val updatedAt: Long,
 )
+
+/**
+ * Local persisted Sondy Voice Pack (`.sondyvoice` JSON).
+ * Stores ONLY voice metadata and provider voice IDs — never API keys or library data.
+ */
+@Entity(tableName = "voice_packs")
+data class VoicePackEntity(
+    @PrimaryKey val packId: String,
+    val name: String,
+    val provider: String,
+    val version: String,
+    val author: String,
+    val isBuiltin: Boolean = false,
+    val packJson: String,
+    val updatedAt: Long,
+)

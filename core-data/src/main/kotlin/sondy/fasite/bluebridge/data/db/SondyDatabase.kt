@@ -119,7 +119,7 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE taskId = :taskId LIMIT 1")
     suspend fun getTask(taskId: String): TaskEntity?
 
-    @Query("SELECT * FROM tasks WHERE bookId = :bookId AND taskState IN ('QUEUED','RUNNING','PAUSED','WAITING_QUOTA','WAITING_NETWORK','WAITING_ENTITLEMENT')")
+    @Query("SELECT * FROM tasks WHERE bookId = :bookId AND taskState IN ('QUEUED','RUNNING','PAUSED','WAITING_NETWORK')")
     suspend fun getActiveTasksForBook(bookId: String): List<TaskEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -203,8 +203,29 @@ interface ModelProfileDao {
     @Query("UPDATE model_profiles SET selected = (profileId = :selectedId) WHERE ownerId = :ownerId AND kind = :kind")
     suspend fun selectProfile(ownerId: String, kind: String, selectedId: String)
 
+    @Query("DELETE FROM model_profiles WHERE profileId = :profileId AND ownerId = :ownerId")
+    suspend fun deleteProfile(profileId: String, ownerId: String)
+
     @Query("DELETE FROM model_profiles WHERE profileId = :profileId AND ownerId = :ownerId AND isBuiltin = 0")
     suspend fun deleteCustomProfile(profileId: String, ownerId: String)
+}
+
+@Dao
+interface VoicePackDao {
+    @Query("SELECT * FROM voice_packs ORDER BY isBuiltin DESC, updatedAt DESC")
+    fun observeVoicePacks(): Flow<List<VoicePackEntity>>
+
+    @Query("SELECT * FROM voice_packs ORDER BY isBuiltin DESC, updatedAt DESC")
+    suspend fun getVoicePacksSync(): List<VoicePackEntity>
+
+    @Query("SELECT * FROM voice_packs WHERE packId = :packId LIMIT 1")
+    suspend fun getVoicePack(packId: String): VoicePackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVoicePack(entity: VoicePackEntity)
+
+    @Query("DELETE FROM voice_packs WHERE packId = :packId AND isBuiltin = 0")
+    suspend fun deleteCustomVoicePack(packId: String)
 }
 
 @Dao
@@ -232,8 +253,9 @@ interface PlaybackStateDao {
         PlaybackStateEntity::class,
         CharacterRegistryEntity::class,
         ChapterArtifactEntity::class,
+        VoicePackEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class SondyDatabase : RoomDatabase() {
@@ -245,6 +267,7 @@ abstract class SondyDatabase : RoomDatabase() {
     abstract fun playbackStateDao(): PlaybackStateDao
     abstract fun characterRegistryDao(): CharacterRegistryDao
     abstract fun chapterArtifactDao(): ChapterArtifactDao
+    abstract fun voicePackDao(): VoicePackDao
 
     /**
      * Atomically inserts a book and all its chapters in a single SQLite transaction so
@@ -313,13 +336,69 @@ abstract class SondyDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Create voice_packs table for open Sondy Voice Pack (.sondyvoice) ecosystem
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `voice_packs` (
+                        `packId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `provider` TEXT NOT NULL,
+                        `version` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `isBuiltin` INTEGER NOT NULL DEFAULT 0,
+                        `packJson` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`packId`)
+                    )
+                    """.trimIndent(),
+                )
+                // 2. Preserve all existing books, tasks, and custom model profiles by migrating ownerId -> 'local'
+                db.execSQL("UPDATE books SET ownerId = 'local' WHERE ownerId != 'local'")
+                db.execSQL("UPDATE tasks SET ownerId = 'local' WHERE ownerId != 'local'")
+                db.execSQL(
+                    "UPDATE tasks SET taskState = 'PAUSED', errorMessage = '请检查模型配置后继续生成' " +
+                        "WHERE taskState IN ('WAITING_QUOTA','WAITING_ENTITLEMENT')",
+                )
+                // Remove legacy Sondy Cloud-leased builtin profiles; keep user-configured custom profiles
+                db.execSQL("DELETE FROM model_profiles WHERE isBuiltin = 1")
+                db.execSQL("UPDATE model_profiles SET ownerId = 'local' WHERE ownerId != 'local'")
+                // Preserve most recent playback_state under ownerId = 'local'
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `playback_state_tmp` (
+                        `ownerId` TEXT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `chapterId` TEXT NOT NULL,
+                        `positionMs` INTEGER NOT NULL,
+                        `speed` REAL NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`ownerId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO playback_state_tmp (ownerId, bookId, chapterId, positionMs, speed, updatedAt)
+                    SELECT 'local', bookId, chapterId, positionMs, speed, updatedAt
+                    FROM playback_state
+                    ORDER BY updatedAt DESC
+                    LIMIT 1
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE playback_state")
+                db.execSQL("ALTER TABLE playback_state_tmp RENAME TO playback_state")
+            }
+        }
+
         fun create(context: Context): SondyDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SondyDatabase::class.java,
                 "sondy_local.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

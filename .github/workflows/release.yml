@@ -133,7 +133,7 @@ jobs:
           body: |
             ## Sondy Android ${{ github.event.inputs.tag || github.ref_name }}
 
-            > **说明**：Sondy 原生 Android 预发布版（包名 `sondy.fasite.bluebridge`，对接 `https://sondy.fasite.cc`）。一步导入直达听书、番茄畅听风格作品详情页与全局播放器、全量 54 款阿里云百炼千问音色在线试听、强化小说广告清洗与脚本空白过滤、后台多书并行与 MP3/M4B 导出。
+            > **说明**：Sondy 开源版原生 Android 正式包（包名 `sondy.fasite.bluebridge`）。完全开源、免费、无需登录、本地优先的 AI 多角色有声书生成工具，支持自备 LLM/TTS 模型直连、`.sondyvoice` 开放音色包生态、透明逐句剧本工作台与 MP3/M4B 有声书导出。
 
             ### 产物清单
             - `sondy-android-*-release.apk`：CI 正式签名包（纯原生 Kotlin 引擎，不含调试/Mock 代码）。

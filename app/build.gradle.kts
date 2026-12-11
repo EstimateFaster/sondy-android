@@ -13,15 +13,12 @@ android {
         applicationId = "sondy.fasite.bluebridge"
         minSdk = 31
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.6.0-preview.1"
+        versionCode = 14
+        versionName = "1.0.0"
 
-        buildConfigField("String", "CLOUD_BASE_URL", "\"https://sondy.fasite.cc\"")
-        buildConfigField("String", "APP_LINK_HOST", "\"sondy.fasite.cc\"")
-        buildConfigField("String", "APP_LINK_PATH", "\"/app/auth/callback\"")
-        buildConfigField("String", "ENV_NAME", "\"production\"")
-        manifestPlaceholders["appLinkHost"] = "sondy.fasite.cc"
-        manifestPlaceholders["appLinkPath"] = "/app/auth/callback"
+        buildConfigField("String", "GITHUB_REPO_URL", "\"https://github.com/EstimateFaster/sondy-android\"")
+        buildConfigField("String", "GITHUB_ISSUES_URL", "\"https://github.com/EstimateFaster/sondy-android/issues\"")
+        buildConfigField("String", "ENV_NAME", "\"opensource\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

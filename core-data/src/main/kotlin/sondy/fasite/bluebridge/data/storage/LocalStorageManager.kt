@@ -157,20 +157,48 @@ class LocalStorageManager(private val rootDir: File) {
     fun deleteAllForOwner(ownerId: String) {
         val dir = accountRoot(ownerId)
         if (dir.exists()) dir.deleteRecursively()
+        // Also clean any migrated legacy account directories if wiping everything
+        if (ownerId == LOCAL_OWNER_ID && rootDir.exists()) {
+            rootDir.listFiles()?.forEach { child ->
+                if (child.isDirectory && child.name.startsWith("acct_")) {
+                    child.deleteRecursively()
+                }
+            }
+        }
     }
 
     fun clearCacheForOwner(ownerId: String): Long {
-        val tmp = tempDir(ownerId)
-        val ttsCache = ttsCacheDir(ownerId)
-        val freed = directorySize(tmp) + directorySize(ttsCache)
-        tmp.deleteRecursively()
-        tmp.mkdirs()
-        ttsCache.deleteRecursively()
-        ttsCache.mkdirs()
+        var freed = 0L
+        val dirs = if (ownerId == LOCAL_OWNER_ID && rootDir.exists()) {
+            rootDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("acct_") }.orEmpty()
+        } else {
+            listOf(accountRoot(ownerId))
+        }
+        dirs.forEach { base ->
+            val tmp = File(base, "tmp")
+            val ttsCache = File(File(base, "engine"), "tts_cache")
+            freed += directorySize(tmp) + directorySize(ttsCache)
+            tmp.deleteRecursively()
+            tmp.mkdirs()
+            ttsCache.deleteRecursively()
+            ttsCache.mkdirs()
+        }
         return freed
     }
 
     fun computeStorageStats(ownerId: String, playableChapterCount: Int): StorageStats {
+        if (ownerId == LOCAL_OWNER_ID && rootDir.exists()) {
+            val dirs = rootDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("acct_") }.orEmpty()
+            val total = dirs.sumOf { directorySize(it) }
+            val audio = dirs.sumOf { directorySize(File(it, "audio")) }
+            val cache = dirs.sumOf { directorySize(File(it, "tmp")) + directorySize(File(File(it, "engine"), "tts_cache")) }
+            return StorageStats(
+                totalBytes = total,
+                audioBytes = audio,
+                cacheBytes = cache,
+                playableChapterCount = playableChapterCount,
+            )
+        }
         val root = accountRoot(ownerId)
         val audio = audioDir(ownerId)
         val tmp = tempDir(ownerId)
@@ -180,6 +208,12 @@ class LocalStorageManager(private val rootDir: File) {
             cacheBytes = directorySize(tmp),
             playableChapterCount = playableChapterCount,
         )
+    }
+
+    fun voicePackShareFile(fileName: String): File {
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_").take(64).ifBlank { "voicepack" }
+        val finalName = if (safeName.endsWith(".sondyvoice", ignoreCase = true)) safeName else "$safeName.sondyvoice"
+        return File(tempDir(LOCAL_OWNER_ID), finalName)
     }
 
     /**
@@ -406,6 +440,8 @@ class LocalStorageManager(private val rootDir: File) {
     }
 
     companion object {
+        const val LOCAL_OWNER_ID: String = "local"
+
         fun sanitizeId(raw: String): String =
             raw.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64).ifBlank { UUID.randomUUID().toString() }
 

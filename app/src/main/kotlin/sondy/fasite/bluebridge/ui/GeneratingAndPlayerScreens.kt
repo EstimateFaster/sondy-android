@@ -44,7 +44,6 @@ import sondy.fasite.bluebridge.designsystem.*
 import sondy.fasite.bluebridge.engine.ChapterLiveProgress
 import sondy.fasite.bluebridge.engine.GenerationStage
 import sondy.fasite.bluebridge.engine.TaskState
-import sondy.fasite.bluebridge.network.ServerClock
 import sondy.fasite.bluebridge.player.PlayerUiState
 
 @Composable
@@ -52,8 +51,7 @@ fun GeneratingTaskScreen(
     item: BookWithChapters?,
     roles: List<RoleBindingEntity>,
     chapterLiveProgress: Map<String, ChapterLiveProgress> = emptyMap(),
-    isOffline: Boolean,
-    serverClock: ServerClock,
+    isOffline: Boolean = false,
     onBack: () -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
@@ -154,11 +152,9 @@ fun GeneratingTaskScreen(
                                 )
                             }
                             val pillText = when (state) {
-                                TaskState.RUNNING, TaskState.QUEUED -> if (isOffline) "等待网络" else "生成中"
+                                TaskState.RUNNING, TaskState.QUEUED -> "生成中"
                                 TaskState.PAUSED -> "已暂停"
-                                TaskState.WAITING_QUOTA -> "等待额度"
                                 TaskState.WAITING_NETWORK -> "等待网络"
-                                TaskState.WAITING_ENTITLEMENT -> "订阅受限"
                                 TaskState.FAILED -> "生成中断"
                                 TaskState.COMPLETED -> "已完成"
                                 TaskState.CANCELLED -> "已停止"
@@ -172,7 +168,7 @@ fun GeneratingTaskScreen(
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = when (state) {
-                                        TaskState.WAITING_QUOTA -> colors.ochre
+                                        TaskState.WAITING_NETWORK -> colors.ochre
                                         TaskState.FAILED -> Color(0xFFE17C63)
                                         else -> colors.panelAccent
                                     },
@@ -183,43 +179,6 @@ fun GeneratingTaskScreen(
 
                         // Center State Body
                         when (state) {
-                            TaskState.WAITING_QUOTA -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.ochre.copy(alpha = 0.18f)),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            SondyIcon(SondyIconName.Timer, size = 18.dp, tint = colors.ochre)
-                                        }
-                                        Column {
-                                            Text(
-                                                text = "内置使用额度已用完",
-                                                fontFamily = type.serifFamily,
-                                                fontSize = 21.sp,
-                                                color = colors.panelInk,
-                                            )
-                                            Text(
-                                                text = "预计恢复：${serverClock.formatResetLabel(task.eligibleAt ?: task.nextRecoveryAt)}",
-                                                style = type.caption,
-                                                color = colors.panelInk2,
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "已完成 ${task.completedChapters} 章不会重新生成，仍可收听与导出。额度恢复后请手动点击「继续生成」。",
-                                        style = type.caption,
-                                        color = colors.panelInk2,
-                                    )
-                                    WavyProgressBar(progress = progress, height = 30.dp, onInkPanel = true, animated = false)
-                                }
-                            }
                             TaskState.COMPLETED -> {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -272,7 +231,6 @@ fun GeneratingTaskScreen(
                                             text = when (state) {
                                                 TaskState.FAILED -> task.errorMessage ?: "单章处理失败"
                                                 TaskState.WAITING_NETWORK -> task.errorMessage ?: "等待网络恢复"
-                                                TaskState.WAITING_ENTITLEMENT -> task.errorMessage ?: "当前方案受限"
                                                 TaskState.PAUSED -> task.errorMessage ?: "已暂停"
                                                 TaskState.CANCELLED -> "已保留已完成章节"
                                                 else -> activeLive?.stageLabel ?: stage.displayLabel
@@ -333,7 +291,7 @@ fun GeneratingTaskScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                                TaskState.PAUSED, TaskState.WAITING_QUOTA, TaskState.WAITING_NETWORK, TaskState.WAITING_ENTITLEMENT -> {
+                                TaskState.PAUSED, TaskState.WAITING_NETWORK -> {
                                     PanelActionButton(
                                         text = "继续生成",
                                         icon = SondyIconName.Play,

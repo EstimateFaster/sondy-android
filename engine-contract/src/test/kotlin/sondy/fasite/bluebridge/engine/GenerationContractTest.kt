@@ -13,12 +13,12 @@ class GenerationContractTest {
     private fun sampleRequest(chapters: List<String> = listOf("ch-1", "ch-2")): GenerationRequest =
         GenerationRequest(
             bookId = "book-1",
-            ownerId = "user-1",
+            ownerId = "local",
             chapterIds = chapters.map { ChapterId(it) },
             narrationMode = NarrationMode.MULTI_ROLE,
-            llmProfileRef = ModelProfileRef("builtin-llm", isBuiltin = true, displayName = "DeepSeek"),
-            ttsProfileRef = ModelProfileRef("builtin-tts", isBuiltin = true, displayName = "Fish Audio"),
-            voicePolicyRef = "auto_match",
+            llmProfileRef = ModelProfileRef("llm-deepseek", displayName = "DeepSeek"),
+            ttsProfileRef = ModelProfileRef("tts-qwen", displayName = "阿里云百炼千问"),
+            voicePolicyRef = "builtin_qwen_default",
             configRevision = 1,
         )
 
@@ -35,13 +35,13 @@ class GenerationContractTest {
     }
 
     @Test
-    fun quotaRecoveryNeverAutoResumesAndNetworkNeverOverridesManualPause() {
-        assertEquals(TaskState.WAITING_QUOTA, GenerationStateMachine.onQuotaRecovered(TaskState.WAITING_QUOTA))
+    fun networkRecoveryNeverOverridesManualPause() {
         assertEquals(TaskState.PAUSED, GenerationStateMachine.onNetworkRestored(TaskState.PAUSED))
         assertEquals(TaskState.RUNNING, GenerationStateMachine.onNetworkRestored(TaskState.WAITING_NETWORK))
-        assertTrue(GenerationStateMachine.canResume(TaskState.WAITING_QUOTA))
-        assertTrue(GenerationStateMachine.canPause(TaskState.WAITING_QUOTA))
-        assertFalse(GenerationStateMachine.canRetryFailedChapter(TaskState.WAITING_QUOTA))
+        assertTrue(GenerationStateMachine.canResume(TaskState.PAUSED))
+        assertTrue(GenerationStateMachine.canResume(TaskState.WAITING_NETWORK))
+        assertTrue(GenerationStateMachine.canPause(TaskState.RUNNING))
+        assertFalse(GenerationStateMachine.canRetryFailedChapter(TaskState.PAUSED))
         assertTrue(GenerationStateMachine.canRetryFailedChapter(TaskState.FAILED))
     }
 
@@ -52,17 +52,5 @@ class GenerationContractTest {
             requestedChapters = listOf(ChapterId("ch-2"), ChapterId("ch-3")),
             activeBookChapterIds = setOf(ChapterId("ch-1"), ChapterId("ch-2")),
         )
-    }
-
-    @Test
-    fun usesBuiltinQuotaReflectsProfileCombination() {
-        val allBuiltin = sampleRequest()
-        assertTrue(allBuiltin.usesBuiltinQuota)
-
-        val allCustom = allBuiltin.copy(
-            llmProfileRef = ModelProfileRef("custom-llm", isBuiltin = false, displayName = "Local"),
-            ttsProfileRef = ModelProfileRef("custom-tts", isBuiltin = false, displayName = "Fish Custom"),
-        )
-        assertFalse(allCustom.usesBuiltinQuota)
     }
 }

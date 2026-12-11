@@ -37,11 +37,9 @@ import sondy.fasite.bluebridge.coreengine.ChunkCheckpoint
 import sondy.fasite.bluebridge.coreengine.ChunkCompileStat
 import sondy.fasite.bluebridge.coreengine.DirectOpenAiLlmClient
 import sondy.fasite.bluebridge.coreengine.Emotion
-import sondy.fasite.bluebridge.coreengine.EphemeralSecret
 import sondy.fasite.bluebridge.coreengine.FishTtsClient
 import sondy.fasite.bluebridge.coreengine.IrCoverage
 import sondy.fasite.bluebridge.coreengine.Jump3rMp3Encoder
-import sondy.fasite.bluebridge.coreengine.LeaseCryptoClient
 import sondy.fasite.bluebridge.coreengine.LlmAnnotationClient
 import sondy.fasite.bluebridge.coreengine.LlmChatResponse
 import sondy.fasite.bluebridge.coreengine.LlmPermanentException
@@ -69,13 +67,6 @@ import sondy.fasite.bluebridge.data.db.SondyDatabase
 import sondy.fasite.bluebridge.data.db.TaskEntity
 import sondy.fasite.bluebridge.data.security.SecureModelKeyStore
 import sondy.fasite.bluebridge.data.storage.LocalStorageManager
-import sondy.fasite.bluebridge.network.ApiResult
-import sondy.fasite.bluebridge.network.SondyApiClient
-import sondy.fasite.bluebridge.network.dto.ApiErrorCode
-import sondy.fasite.bluebridge.network.dto.LeaseRequestDto
-import sondy.fasite.bluebridge.network.dto.LeaseSettleRequestDto
-import sondy.fasite.bluebridge.network.dto.LeaseUsageReportDto
-import sondy.fasite.bluebridge.network.dto.QuotaDto
 import java.io.File
 import java.io.IOException
 import java.net.ConnectException
@@ -83,18 +74,14 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 
 /**
- * Production native Kotlin audiobook generation engine (E01–E06 + Story Forge Transparent Workbench).
+ * Production native Kotlin audiobook generation engine (open-source direct-to-provider edition).
  *
  * Key guarantees:
- * - Pure Kotlin native sparse-annotation compiler (`PROTOCOL_V1` + `p2`) + Story Forge 63-voice pool.
- * - Normalizes all voice IDs via [VoicePool.resolveFishVoiceId] so Fish Audio never receives invalid DB PKs.
- * - Chapter-batch TTS leases (up to 24 uncached units per lease) + [NonCancellable] lease release/settle
- *   so zero `ACTIVE` leases ever leak and quota updates stay smooth & exact.
+ * - Pure Kotlin native sparse-annotation compiler (`PROTOCOL_V1` + `p2`) + extensible Voice Pack pool.
+ * - Direct-to-provider LLM & TTS execution using user-configured keys in Android Keystore.
  * - Supports `FULL` (parse+render), `PARSE_ONLY` (script allocation only), `RENDER_ONLY`,
  *   per-sentence audition (`auditionSegment`), inline script editing (`updateSegmentAssignment`),
  *   and real-time global chapter progress synchronization (`chapterLiveProgress`).
@@ -103,9 +90,7 @@ class RealGenerationEngine(
     private val appContext: Context,
     private val database: SondyDatabase,
     private val storage: LocalStorageManager,
-    private val apiClientProvider: () -> SondyApiClient,
     private val modelKeyStore: SecureModelKeyStore,
-    private val onQuotaUpdated: (QuotaDto) -> Unit = {},
 ) : GenerationEngine {
 
     override val engineType: EngineType = EngineType.FUTURE_REAL
@@ -124,8 +109,6 @@ class RealGenerationEngine(
     // Active task jobs & run options keyed by taskId
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val taskRunModes = ConcurrentHashMap<String, Pair<GenerationRunMode, Boolean>>()
-    // Track live ephemeral secrets so logout/cancel wipes them immediately
-    private val liveSecrets = ConcurrentHashMap.newKeySet<EphemeralSecret>()
 
     private val _chapterLiveProgress = MutableStateFlow<Map<String, ChapterLiveProgress>>(emptyMap())
     val chapterLiveProgress: StateFlow<Map<String, ChapterLiveProgress>> = _chapterLiveProgress.asStateFlow()
@@ -141,14 +124,6 @@ class RealGenerationEngine(
         val stat: ChunkCompileStat,
     )
 
-    private class QuotaBlockedException(
-        val blockedWindows: List<String>,
-        val nextRecoveryAt: String?,
-        val eligibleAt: String?,
-        message: String,
-    ) : RuntimeException(message)
-
-    private class EntitlementBlockedException(message: String) : RuntimeException(message)
     private class ServiceBlockedException(val errorCode: String, message: String) : RuntimeException(message)
     private class NetworkBlockedException(message: String) : RuntimeException(message)
 
@@ -222,7 +197,7 @@ class RealGenerationEngine(
             chapterIdsJson = json.encodeToString(request.chapterIds.map { it.value }),
             llmProfileName = request.llmProfileRef.displayName,
             ttsProfileName = request.ttsProfileRef.displayName,
-            usesBuiltinQuota = request.usesBuiltinQuota,
+            usesBuiltinQuota = false,
             createdAt = now,
             updatedAt = now,
         )
@@ -335,16 +310,11 @@ class RealGenerationEngine(
         }
     }
 
-    /**
-     * Immediately stops all active tasks and zeroes every in-memory ephemeral built-in secret on logout.
-     */
-    fun clearSensitiveMemoryOnLogout() {
+    fun stopAllActiveTasks() {
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
         taskRunModes.clear()
         _chapterLiveProgress.value = emptyMap()
-        liveSecrets.forEach { runCatching { it.close() } }
-        liveSecrets.clear()
         GenerationForegroundService.stop(appContext)
     }
 
@@ -763,14 +733,6 @@ class RealGenerationEngine(
                                 runMode = runMode,
                             )
                         }
-                    } catch (e: QuotaBlockedException) {
-                        resetChapterOnInterrupt(chapter, e.message)
-                        markTaskWaitingQuota(taskId, e)
-                        throw CancellationException("Waiting quota")
-                    } catch (e: EntitlementBlockedException) {
-                        resetChapterOnInterrupt(chapter, e.message)
-                        markTaskWaitingEntitlement(taskId, e.message ?: "当前订阅不支持该模式")
-                        throw CancellationException("Waiting entitlement")
                     } catch (e: ServiceBlockedException) {
                         resetChapterOnInterrupt(chapter, e.message)
                         markTaskPausedWithError(taskId, e.errorCode, e.message ?: "文本分析服务暂不可用")
@@ -829,14 +791,6 @@ class RealGenerationEngine(
                                 allTargetIds = chapterIds,
                                 runMode = runMode,
                             )
-                        } catch (e: QuotaBlockedException) {
-                            resetChapterOnInterrupt(chapter, e.message)
-                            markTaskWaitingQuota(taskId, e)
-                            throw CancellationException("Waiting quota")
-                        } catch (e: EntitlementBlockedException) {
-                            resetChapterOnInterrupt(chapter, e.message)
-                            markTaskWaitingEntitlement(taskId, e.message ?: "当前订阅不支持该模式")
-                            throw CancellationException("Waiting entitlement")
                         } catch (e: ServiceBlockedException) {
                             resetChapterOnInterrupt(chapter, e.message)
                             markTaskPausedWithError(taskId, e.errorCode, e.message ?: "语音合成服务暂不可用")
@@ -1240,11 +1194,11 @@ class RealGenerationEngine(
         )
     }
 
-    // -- LLM & TTS Direct Execution (Built-in Lease vs Custom Keystore) -------
+    // -- Direct-to-Provider LLM & TTS Execution (Local Keystore) --------------
 
     private data class ResolvedProfile(
         val profileId: String,
-        val isBuiltin: Boolean,
+        val displayName: String,
         val baseUrl: String,
         val modelName: String,
         val adapter: String,
@@ -1254,19 +1208,18 @@ class RealGenerationEngine(
         val profiles = database.modelProfileDao().getProfilesByKind(ownerId, kind)
         val chosen = explicitId?.let { id -> profiles.firstOrNull { it.profileId == id } }
             ?: profiles.firstOrNull { it.selected }
-            ?: profiles.firstOrNull { it.isBuiltin }
-        if (chosen == null || chosen.isBuiltin) {
-            return ResolvedProfile(
-                profileId = chosen?.profileId ?: "builtin-${kind.lowercase()}",
-                isBuiltin = true,
-                baseUrl = if (kind == "LLM") "https://api.deepseek.com/v1/chat/completions" else QwenTtsClient.DEFAULT_ENDPOINT,
-                modelName = if (kind == "LLM") "deepseek-flash" else QwenTtsClient.DEFAULT_MODEL,
-                adapter = if (kind == "LLM") "openai" else "qwen",
+            ?: profiles.firstOrNull()
+            ?: throw ServiceBlockedException(
+                "MODEL_NOT_CONFIGURED",
+                if (kind == "LLM") {
+                    "尚未配置语言模型（LLM），请前往「模型管理」添加并填写 API 密钥"
+                } else {
+                    "尚未配置语音模型（TTS），请前往「模型管理」添加并填写 API 密钥"
+                },
             )
-        }
         return ResolvedProfile(
             profileId = chosen.profileId,
-            isBuiltin = false,
+            displayName = chosen.name,
             baseUrl = chosen.baseUrl,
             modelName = chosen.modelName,
             adapter = chosen.adapter.ifBlank { if (kind == "LLM") "openai" else "qwen" },
@@ -1274,34 +1227,6 @@ class RealGenerationEngine(
     }
 
     private fun createLlmClient(profile: ResolvedProfile, approxChars: Int): LlmAnnotationClient {
-        if (!profile.isBuiltin) {
-            return object : LlmAnnotationClient {
-                override suspend fun chat(
-                    systemPrompt: String,
-                    userPrompt: String,
-                    maxTokens: Int,
-                    temperature: Double,
-                ): LlmChatResponse = llmGate.withPermit {
-                    val key = modelKeyStore.readApiKey(profile.profileId)
-                        ?: throw ServiceBlockedException("CUSTOM_KEY_MISSING", "自定义模型密钥未配置，请前往「自定义模型」检查")
-                    val direct = DirectOpenAiLlmClient(
-                        endpointUrl = profile.baseUrl,
-                        model = profile.modelName.ifBlank { "deepseek-flash" },
-                        apiKeyProvider = { key },
-                        sendDeepSeekThinkingDisable = profile.baseUrl.contains("deepseek", ignoreCase = true) ||
-                            profile.modelName.contains("deepseek", ignoreCase = true),
-                    )
-                    try {
-                        direct.chat(systemPrompt, userPrompt, maxTokens, temperature)
-                    } catch (e: LlmPermanentException) {
-                        throw ServiceBlockedException("CUSTOM_LLM_HTTP_${e.httpStatus}", "自定义文本模型失败（HTTP ${e.httpStatus}）")
-                    } catch (e: IOException) {
-                        throw NetworkBlockedException("无法连接自定义文本模型（${shortNetworkReason(e)}）")
-                    }
-                }
-            }
-        }
-
         return object : LlmAnnotationClient {
             override suspend fun chat(
                 systemPrompt: String,
@@ -1309,112 +1234,41 @@ class RealGenerationEngine(
                 maxTokens: Int,
                 temperature: Double,
             ): LlmChatResponse = llmGate.withPermit {
-                val api = apiClientProvider()
-                val keyPair = LeaseCryptoClient.generateEphemeralRsaKeyPair()
-                // Accurate estimate: ~0.7 tokens per Chinese char + ~400 output overhead
-                val estimatedUnits = (((systemPrompt.length + userPrompt.length) * 7) / 10 + 400).coerceIn(250, 16_000)
-                val leaseRes = api.requestGenerationLease(
-                    LeaseRequestDto(
-                        providerKind = "llm",
-                        estimatedUnits = estimatedUnits,
-                        estimatedChars = approxChars.coerceAtLeast(1),
-                        clientPublicKeySpkiBase64 = keyPair.spkiBase64Url,
-                        clientVersion = BuildConfig.VERSION_NAME,
-                    ),
-                )
-                val lease = unwrapLeaseResult(leaseRes, stageName = "文本分析")
-                val secret = LeaseCryptoClient.decryptLeaseEnvelope(
-                    privateKeyPair = keyPair,
-                    wrappedKeyBase64Url = lease.encryptedEnvelope.wrappedKey,
-                    ivBase64Url = lease.encryptedEnvelope.iv,
-                    ciphertextBase64Url = lease.encryptedEnvelope.ciphertext,
-                    aad = lease.encryptedEnvelope.aad,
-                )
-                liveSecrets += secret
-                val started = System.currentTimeMillis()
-                try {
-                    val direct = DirectOpenAiLlmClient(
-                        endpointUrl = lease.baseUrl,
-                        model = lease.model,
-                        apiKeyProvider = { secret.asStringOrThrow() },
-                        sendDeepSeekThinkingDisable = lease.provider == "deepseek" || lease.model.contains("deepseek", ignoreCase = true),
+                val key = modelKeyStore.readApiKey(profile.profileId).orEmpty()
+                val isLocalhost = profile.baseUrl.contains("localhost", ignoreCase = true) ||
+                    profile.baseUrl.contains("127.0.0.1")
+                if (key.isBlank() && !isLocalhost) {
+                    throw ServiceBlockedException(
+                        "API_KEY_MISSING",
+                        "文本模型「${profile.displayName}」尚未填写 API 密钥，请前往「模型管理」配置",
                     )
-                    val response = direct.chat(systemPrompt, userPrompt, maxTokens, temperature)
-                    withContext(NonCancellable) {
-                        val settle = api.settleGenerationLease(
-                            leaseId = lease.leaseId,
-                            request = LeaseSettleRequestDto(
-                                status = "success",
-                                durationMs = response.latencyMs.toInt().coerceAtLeast(0),
-                                providerRequestId = response.requestId.ifBlank { null },
-                                usage = LeaseUsageReportDto(
-                                    inputTokens = response.usage.inputTokens,
-                                    cachedInputTokens = response.usage.cachedInputTokens,
-                                    outputTokens = response.usage.outputTokens,
-                                    requestCount = response.attempts,
-                                ),
-                            ),
-                        )
-                        if (settle is ApiResult.Success) {
-                            settle.data.quota?.let(onQuotaUpdated)
-                        }
-                    }
-                    response
-                } catch (e: CancellationException) {
-                    withContext(NonCancellable) {
-                        runCatching { api.releaseGenerationLease(lease.leaseId, "USER_CANCELLED") }
-                    }
-                    throw e
+                }
+                val direct = DirectOpenAiLlmClient(
+                    endpointUrl = profile.baseUrl,
+                    model = profile.modelName.ifBlank { "deepseek-chat" },
+                    apiKeyProvider = { key.ifBlank { "local" } },
+                    sendDeepSeekThinkingDisable = profile.baseUrl.contains("deepseek", ignoreCase = true) ||
+                        profile.modelName.contains("deepseek", ignoreCase = true),
+                )
+                try {
+                    direct.chat(systemPrompt, userPrompt, maxTokens, temperature)
                 } catch (e: LlmRateLimitedException) {
-                    withContext(NonCancellable) {
-                        runCatching {
-                            api.settleGenerationLease(
-                                lease.leaseId,
-                                LeaseSettleRequestDto(
-                                    status = "rate_limited",
-                                    durationMs = (System.currentTimeMillis() - started).toInt(),
-                                    errorCode = "PROVIDER_RATE_LIMITED",
-                                    usage = LeaseUsageReportDto(inputTokens = 0, outputTokens = 0),
-                                ),
-                            )
-                        }
-                    }
-                    throw NetworkBlockedException("DeepSeek 服务繁忙限流（HTTP ${e.httpStatus}），请稍后继续")
+                    throw NetworkBlockedException("${profile.displayName} 限流（HTTP ${e.httpStatus}），请稍后继续")
                 } catch (e: LlmPermanentException) {
-                    withContext(NonCancellable) {
-                        runCatching {
-                            api.settleGenerationLease(
-                                lease.leaseId,
-                                LeaseSettleRequestDto(
-                                    status = "failed",
-                                    durationMs = (System.currentTimeMillis() - started).toInt(),
-                                    errorCode = "HTTP_${e.httpStatus}",
-                                    usage = LeaseUsageReportDto(inputTokens = 0, outputTokens = 0),
-                                ),
-                            )
-                        }
-                    }
                     throw ServiceBlockedException(
                         "LLM_HTTP_${e.httpStatus}",
-                        "文本分析失败（HTTP ${e.httpStatus}）：${e.message?.take(80) ?: "请检查模型配置"}",
+                        "文本模型「${profile.displayName}」请求失败（HTTP ${e.httpStatus}）：${e.message?.take(80) ?: "请检查模型与密钥配置"}",
                     )
                 } catch (e: IOException) {
-                    withContext(NonCancellable) {
-                        runCatching { api.releaseGenerationLease(lease.leaseId, "NETWORK_ERROR") }
-                    }
-                    throw NetworkBlockedException("无法连接 DeepSeek 服务（${shortNetworkReason(e)}），请恢复网络后继续")
-                } finally {
-                    secret.close()
-                    liveSecrets -= secret
+                    throw NetworkBlockedException("无法连接文本模型「${profile.displayName}」（${shortNetworkReason(e)}）")
                 }
             }
         }
     }
 
     /**
-     * Synthesizes a batch of uncached [RenderUnit]s using a SINGLE Cloud TTS lease (for built-in mode)
-     * or the local Android Keystore key (for custom mode), bounded by [ttsGate] (4 concurrent).
-     * Always settles or releases inside [NonCancellable] so zero leases leak on error/cancellation!
+     * Synthesizes a batch of uncached [RenderUnit]s directly against the user's configured TTS provider,
+     * bounded by [ttsGate] (4 concurrent).
      */
     private suspend fun synthesizeUnitBatch(
         profile: ResolvedProfile,
@@ -1424,285 +1278,88 @@ class RealGenerationEngine(
     ): List<TtsSynthResult> {
         if (units.isEmpty()) return emptyList()
 
-        if (!profile.isBuiltin) {
-            val key = modelKeyStore.readApiKey(profile.profileId)
-                ?: throw ServiceBlockedException("CUSTOM_KEY_MISSING", "自定义语音服务密钥未配置")
-            val customClient: TtsSynthesizer = when (profile.adapter.lowercase()) {
-                "qwen", "dashscope", "aliyun" -> QwenTtsClient(
-                    endpointUrl = profile.baseUrl,
-                    modelName = profile.modelName.ifBlank { QwenTtsClient.DEFAULT_MODEL },
-                    apiKeyProvider = { key },
-                    cacheDir = cacheDir,
-                    verifier = AndroidMediaCodecDecoder,
-                    rateLimiter = qwenRateLimiter,
-                )
-                else -> FishTtsClient(
-                    endpointUrl = profile.baseUrl,
-                    modelName = profile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL },
-                    fallbackModel = null,
-                    adapter = profile.adapter,
-                    apiKeyProvider = { key },
-                    cacheDir = cacheDir,
-                    verifier = AndroidMediaCodecDecoder,
-                )
-            }
-            return coroutineScope {
-                units.map { unit ->
-                    async(Dispatchers.IO) {
-                        ttsGate.withPermit {
-                            try {
-                                val r = customClient.synthesize(unit)
-                                onUnitDone()
-                                r
-                            } catch (e: TtsRateLimitedException) {
-                                throw NetworkBlockedException("自定义语音服务限流（HTTP ${e.httpStatus}），请稍后继续")
-                            } catch (e: TtsPermanentException) {
-                                throw ServiceBlockedException(
-                                    "CUSTOM_TTS_HTTP_${e.httpStatus}",
-                                    "自定义语音合成失败（HTTP ${e.httpStatus}）：${e.message?.take(80) ?: ""}",
-                                )
-                            } catch (e: IOException) {
-                                throw NetworkBlockedException("无法连接自定义语音服务（${shortNetworkReason(e)}）")
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
+        val key = modelKeyStore.readApiKey(profile.profileId).orEmpty()
+        val isLocalhost = profile.baseUrl.contains("localhost", ignoreCase = true) ||
+            profile.baseUrl.contains("127.0.0.1")
+        if (key.isBlank() && !isLocalhost) {
+            throw ServiceBlockedException(
+                "API_KEY_MISSING",
+                "语音模型「${profile.displayName}」尚未填写 API 密钥，请前往「模型管理」配置",
+            )
         }
-
-        // Built-in Qwen Audio 3.0 TTS Flash: 1 Cloud lease (with short-term st- token) for the entire batch!
-        val api = apiClientProvider()
-        val keyPair = LeaseCryptoClient.generateEphemeralRsaKeyPair()
-        val totalEstimatedBillingChars = units.sumOf {
-            if (it.billingChars > 0) it.billingChars else RenderPlanner.qwenBillingChars(it.text)
-        }.coerceIn(10, 120_000)
-        val leaseRes = api.requestGenerationLease(
-            LeaseRequestDto(
-                providerKind = "tts",
-                estimatedUnits = totalEstimatedBillingChars,
-                estimatedChars = totalEstimatedBillingChars,
-                clientPublicKeySpkiBase64 = keyPair.spkiBase64Url,
-                clientVersion = BuildConfig.VERSION_NAME,
-            ),
-        )
-        val lease = unwrapLeaseResult(leaseRes, stageName = "语音合成")
-        val secret = LeaseCryptoClient.decryptLeaseEnvelope(
-            privateKeyPair = keyPair,
-            wrappedKeyBase64Url = lease.encryptedEnvelope.wrappedKey,
-            ivBase64Url = lease.encryptedEnvelope.iv,
-            ciphertextBase64Url = lease.encryptedEnvelope.ciphertext,
-            aad = lease.encryptedEnvelope.aad,
-        )
-        liveSecrets += secret
-
-        val started = System.currentTimeMillis()
-        val sentBytes = AtomicInteger(0)
-        val billedChars = AtomicInteger(0)
-        val reqCount = AtomicInteger(0)
-        val okCount = AtomicInteger(0)
-        val totalLatency = AtomicLong(0L)
-        var lastProviderRequestId: String? = null
-
-        val isLegacyFishLease = lease.provider.equals("fish_audio", ignoreCase = true) ||
-            lease.baseUrl.contains("fish.audio", ignoreCase = true)
-        val ttsLabel = if (isLegacyFishLease) "Fish 语音" else "千问语音"
-        try {
-            val primaryModel = lease.model.ifBlank { QwenTtsClient.DEFAULT_MODEL }
-            val directTts: TtsSynthesizer = if (isLegacyFishLease) {
-                FishTtsClient(
-                    endpointUrl = lease.baseUrl,
-                    modelName = primaryModel,
-                    fallbackModel = FishTtsClient.FALLBACK_MODEL,
-                    adapter = "fish",
-                    apiKeyProvider = { secret.asStringOrThrow() },
-                    cacheDir = cacheDir,
-                    verifier = AndroidMediaCodecDecoder,
-                )
-            } else {
-                QwenTtsClient(
-                    endpointUrl = lease.baseUrl,
-                    modelName = primaryModel,
-                    apiKeyProvider = { secret.asStringOrThrow() },
-                    cacheDir = cacheDir,
-                    verifier = AndroidMediaCodecDecoder,
-                    rateLimiter = qwenRateLimiter,
-                )
-            }
-
-            val results = coroutineScope {
-                units.map { unit ->
-                    async(Dispatchers.IO) {
-                        ttsGate.withPermit {
-                            val r = directTts.synthesize(unit)
-                            if (!r.fromCache) {
-                                sentBytes.addAndGet(r.utf8BytesSent)
-                                billedChars.addAndGet(r.billingChars.coerceAtLeast(1))
-                                reqCount.addAndGet(r.attempts.coerceAtLeast(1))
-                                totalLatency.addAndGet(r.latencyMs)
-                                if (r.providerRequestId.isNotBlank()) lastProviderRequestId = r.providerRequestId
-                                okCount.incrementAndGet()
-                            }
+        val directClient: TtsSynthesizer = when (profile.adapter.lowercase()) {
+            "qwen", "dashscope", "aliyun" -> QwenTtsClient(
+                endpointUrl = profile.baseUrl,
+                modelName = profile.modelName.ifBlank { QwenTtsClient.DEFAULT_MODEL },
+                apiKeyProvider = { key },
+                cacheDir = cacheDir,
+                verifier = AndroidMediaCodecDecoder,
+                rateLimiter = qwenRateLimiter,
+            )
+            else -> FishTtsClient(
+                endpointUrl = profile.baseUrl,
+                modelName = profile.modelName.ifBlank { FishTtsClient.DEFAULT_MODEL },
+                fallbackModel = null,
+                adapter = profile.adapter,
+                apiKeyProvider = { key.ifBlank { "local" } },
+                cacheDir = cacheDir,
+                verifier = AndroidMediaCodecDecoder,
+            )
+        }
+        return coroutineScope {
+            units.map { unit ->
+                async(Dispatchers.IO) {
+                    ttsGate.withPermit {
+                        try {
+                            val r = directClient.synthesize(unit)
                             onUnitDone()
                             r
+                        } catch (e: TtsRateLimitedException) {
+                            throw NetworkBlockedException("${profile.displayName} 限流（HTTP ${e.httpStatus}），请稍后继续")
+                        } catch (e: TtsPermanentException) {
+                            throw ServiceBlockedException(
+                                "TTS_HTTP_${e.httpStatus}",
+                                "语音合成「${profile.displayName}」失败（HTTP ${e.httpStatus}）：${e.message?.take(90) ?: "请检查音色与模型配置"}",
+                            )
+                        } catch (e: IOException) {
+                            throw NetworkBlockedException("无法连接语音服务「${profile.displayName}」（${shortNetworkReason(e)}）")
                         }
                     }
-                }.awaitAll()
-            }
-
-            withContext(NonCancellable) {
-                if (okCount.get() == 0) {
-                    runCatching { api.releaseGenerationLease(lease.leaseId, "CACHE_HIT") }
-                } else {
-                    val settle = api.settleGenerationLease(
-                        leaseId = lease.leaseId,
-                        request = LeaseSettleRequestDto(
-                            status = "success",
-                            durationMs = (System.currentTimeMillis() - started).toInt().coerceAtLeast(0),
-                            providerRequestId = lastProviderRequestId,
-                            usage = LeaseUsageReportDto(
-                                ttsUtf8Bytes = sentBytes.get(),
-                                ttsChars = billedChars.get(),
-                                requestCount = reqCount.get().coerceAtLeast(1),
-                            ),
-                        ),
-                    )
-                    if (settle is ApiResult.Success) {
-                        settle.data.quota?.let(onQuotaUpdated)
-                    }
                 }
-            }
-            return results
-        } catch (e: CancellationException) {
-            withContext(NonCancellable) {
-                if (okCount.get() > 0) {
-                    runCatching {
-                        val settle = api.settleGenerationLease(
-                            lease.leaseId,
-                            LeaseSettleRequestDto(
-                                status = "success",
-                                durationMs = (System.currentTimeMillis() - started).toInt().coerceAtLeast(0),
-                                providerRequestId = lastProviderRequestId,
-                                usage = LeaseUsageReportDto(
-                                    ttsUtf8Bytes = sentBytes.get(),
-                                    ttsChars = billedChars.get(),
-                                    requestCount = reqCount.get().coerceAtLeast(1),
-                                ),
-                            ),
-                        )
-                        if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
-                    }
-                } else {
-                    runCatching { api.releaseGenerationLease(lease.leaseId, "USER_CANCELLED") }
-                }
-            }
-            throw e
-        } catch (e: TtsRateLimitedException) {
-            withContext(NonCancellable) {
-                runCatching {
-                    val settle = api.settleGenerationLease(
-                        lease.leaseId,
-                        LeaseSettleRequestDto(
-                            status = if (okCount.get() > 0) "success" else "rate_limited",
-                            durationMs = (System.currentTimeMillis() - started).toInt(),
-                            errorCode = "PROVIDER_RATE_LIMITED",
-                            usage = LeaseUsageReportDto(
-                                ttsUtf8Bytes = sentBytes.get(),
-                                ttsChars = billedChars.get(),
-                                requestCount = reqCount.get(),
-                            ),
-                        ),
-                    )
-                    if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
-                }
-            }
-            throw NetworkBlockedException("${ttsLabel}服务繁忙限流（HTTP ${e.httpStatus}），请稍后继续")
-        } catch (e: TtsPermanentException) {
-            withContext(NonCancellable) {
-                runCatching {
-                    val settle = api.settleGenerationLease(
-                        lease.leaseId,
-                        LeaseSettleRequestDto(
-                            status = if (okCount.get() > 0) "success" else "failed",
-                            durationMs = (System.currentTimeMillis() - started).toInt(),
-                            errorCode = "HTTP_${e.httpStatus}",
-                            usage = LeaseUsageReportDto(
-                                ttsUtf8Bytes = sentBytes.get(),
-                                ttsChars = billedChars.get(),
-                                requestCount = reqCount.get(),
-                            ),
-                        ),
-                    )
-                    if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
-                }
-            }
-            throw ServiceBlockedException(
-                "TTS_HTTP_${e.httpStatus}",
-                "${ttsLabel}合成失败（HTTP ${e.httpStatus}）：${e.message?.take(90) ?: "请检查音色与模型配置"}",
-            )
-        } catch (e: IOException) {
-            withContext(NonCancellable) {
-                if (okCount.get() > 0) {
-                    runCatching {
-                        val settle = api.settleGenerationLease(
-                            lease.leaseId,
-                            LeaseSettleRequestDto(
-                                status = "success",
-                                durationMs = (System.currentTimeMillis() - started).toInt(),
-                                errorCode = "NETWORK_ERROR",
-                                usage = LeaseUsageReportDto(
-                                    ttsUtf8Bytes = sentBytes.get(),
-                                    ttsChars = billedChars.get(),
-                                    requestCount = reqCount.get(),
-                                ),
-                            ),
-                        )
-                        if (settle is ApiResult.Success) settle.data.quota?.let(onQuotaUpdated)
-                    }
-                } else {
-                    runCatching { api.releaseGenerationLease(lease.leaseId, "NETWORK_ERROR") }
-                }
-            }
-            throw NetworkBlockedException("无法连接${ttsLabel}服务（${shortNetworkReason(e)}），请检查网络后继续")
-        } finally {
-            secret.close()
-            liveSecrets -= secret
+            }.awaitAll()
         }
     }
 
-    private fun <T> unwrapLeaseResult(result: ApiResult<T>, stageName: String): T {
-        return when (result) {
-            is ApiResult.Success -> result.data
-            is ApiResult.Failure -> when {
-                result.isNetworkError -> throw NetworkBlockedException(
-                    "${stageName}连接云端失败（${shortNetworkReason(result.cause)}），请检查网络后重试",
-                )
-                result.code == ApiErrorCode.QUOTA_EXHAUSTED -> {
-                    val reason = result.details["reason"]?.toString()?.trim('"')
-                    if (reason == "too_many_in_flight") {
-                        throw NetworkBlockedException("云端在途并发请求较多，请稍等几秒后点击「继续生成」")
-                    }
-                    val blocked = result.details["blockedWindows"]?.toString()
-                        ?.removeSurrounding("[", "]")
-                        ?.split(",")
-                        ?.map { it.trim().trim('"') }
-                        ?.filter { it.isNotEmpty() }
-                        .orEmpty()
-                    throw QuotaBlockedException(
-                        blockedWindows = blocked,
-                        nextRecoveryAt = result.details["nextRecoveryAt"]?.toString()?.trim('"')?.takeIf { it != "null" },
-                        eligibleAt = result.details["eligibleAt"]?.toString()?.trim('"')?.takeIf { it != "null" },
-                        message = result.message.ifBlank { "内置使用额度已用完" },
-                    )
-                }
-                result.code == ApiErrorCode.ENTITLEMENT_REQUIRED || result.code == ApiErrorCode.ACCOUNT_BANNED ->
-                    throw EntitlementBlockedException(result.message.ifBlank { "当前账户方案暂不支持此操作" })
-                result.code == ApiErrorCode.FEATURE_DISABLED ->
-                    throw ServiceBlockedException("FEATURE_DISABLED", result.message.ifBlank { "内置生成能力暂未开放，请开启云端开关或配置自定义模型" })
-                result.code == ApiErrorCode.MAINTENANCE ->
-                    throw ServiceBlockedException("MAINTENANCE", result.message.ifBlank { "生成服务正在维护，已生成章节仍可正常收听" })
-                else ->
-                    throw ServiceBlockedException(result.rawCode, "${stageName}授权失败：${result.message.ifBlank { result.rawCode }}")
-            }
+    /**
+     * Synthesizes a short audition sample for a voice entry using the user's currently selected TTS model.
+     * Used when a custom voice in a Voice Pack does not provide a static previewUrl.
+     */
+    suspend fun synthesizeVoiceSample(
+        ownerId: String,
+        providerVoiceId: String,
+        voiceCategory: String,
+        sampleText: String = "你好，我是 Sondy 有声书演播音色，很高兴为你朗读这段文字。",
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val ttsProfile = resolveModelProfile(ownerId, "TTS", null)
+            val unit = RenderUnit(
+                unitId = "aud_${providerVoiceId.hashCode().toUInt().toString(16)}",
+                chapterId = "voice_audition",
+                orderIndex = 0,
+                kind = "dialogue",
+                speaker = "audition",
+                text = sampleText,
+                voiceId = providerVoiceId,
+                voiceCategory = voiceCategory.ifBlank { "custom" },
+                emotion = Emotion.NEUTRAL,
+                speed = null,
+                pauseAfterMs = 0,
+                billingChars = RenderPlanner.qwenBillingChars(sampleText),
+                cacheKey = "aud_${ttsProfile.adapter}_${ttsProfile.modelName}_${providerVoiceId}_${sampleText.hashCode()}",
+            )
+            val cacheDir = storage.ttsCacheDir(ownerId)
+            val results = synthesizeUnitBatch(ttsProfile, listOf(unit), cacheDir)
+            results.firstOrNull()?.audioFile ?: throw IOException("未能生成试听音频")
         }
     }
 
@@ -1974,33 +1631,6 @@ class RealGenerationEngine(
         )
     }
 
-    private suspend fun markTaskWaitingQuota(taskId: String, e: QuotaBlockedException) {
-        val task = database.taskDao().getTask(taskId) ?: return
-        database.taskDao().upsertTask(
-            task.copy(
-                taskState = TaskState.WAITING_QUOTA.name,
-                blockedWindowsJson = json.encodeToString(e.blockedWindows),
-                nextRecoveryAt = e.nextRecoveryAt,
-                eligibleAt = e.eligibleAt,
-                errorCode = "QUOTA_EXHAUSTED",
-                errorMessage = e.message,
-                updatedAt = System.currentTimeMillis(),
-            ),
-        )
-    }
-
-    private suspend fun markTaskWaitingEntitlement(taskId: String, msg: String) {
-        val task = database.taskDao().getTask(taskId) ?: return
-        database.taskDao().upsertTask(
-            task.copy(
-                taskState = TaskState.WAITING_ENTITLEMENT.name,
-                errorCode = "ENTITLEMENT_REQUIRED",
-                errorMessage = msg,
-                updatedAt = System.currentTimeMillis(),
-            ),
-        )
-    }
-
     private suspend fun markTaskWaitingNetwork(taskId: String, msg: String) {
         val task = database.taskDao().getTask(taskId) ?: return
         database.taskDao().upsertTask(
@@ -2056,9 +1686,6 @@ class RealGenerationEngine(
             currentChapterId = currentChapterId?.let(::ChapterId),
             stage = stage?.let { runCatching { GenerationStage.valueOf(it) }.getOrNull() },
             progressFraction = progressFraction,
-            blockedWindows = runCatching { json.decodeFromString<List<String>>(blockedWindowsJson) }.getOrDefault(emptyList()),
-            nextRecoveryAt = nextRecoveryAt,
-            eligibleAt = eligibleAt,
             errorCode = errorCode,
             errorMessage = errorMessage,
             engineType = runCatching { EngineType.valueOf(engineType) }.getOrDefault(EngineType.FUTURE_REAL),

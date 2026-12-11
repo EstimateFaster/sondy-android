@@ -805,13 +805,39 @@ object VoicePool {
     private val QWEN_VOICE_ID_REGEX = Regex("^(?:qwen-audio-3\\.0-tts-(?:flash|plus)-[a-z0-9_]+|long[a-z0-9_.]+|loong[a-z0-9_.]+)$", RegexOption.IGNORE_CASE)
     private val FISH_HEX_ID_REGEX = Regex("^[0-9a-fA-F]{32}$")
 
+    @Volatile
+    private var activePackRef: SondyVoicePack? = null
+
+    fun setActivePack(pack: SondyVoicePack?) {
+        activePackRef = pack
+    }
+
+    fun getActivePack(): SondyVoicePack? = activePackRef
+
+    fun activeSpecs(): List<VoiceCategorySpec> {
+        val pack = activePackRef ?: return ALL
+        return pack.voices.map { it.toCategorySpec() }.ifEmpty { ALL }
+    }
+
+    fun activeByCategory(): Map<String, VoiceCategorySpec> =
+        activeSpecs().associateBy { it.category }
+
+    fun activeByVoiceId(): Map<String, VoiceCategorySpec> =
+        activeSpecs().associateBy { it.voiceId }
+
     fun isValidCategory(category: String?): Boolean {
         if (category == null) return false
+        val pack = activePackRef
+        if (pack != null && pack.voices.any { it.category == category || it.id == category }) return true
         return BY_CATEGORY.containsKey(category) || LEGACY_CATEGORY_MAP.containsKey(category)
     }
 
     fun canonicalCategory(category: String?): String? {
         val raw = category?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val pack = activePackRef
+        if (pack != null) {
+            pack.voices.firstOrNull { it.category == raw || it.id == raw }?.let { return it.category.ifBlank { it.id } }
+        }
         if (BY_CATEGORY.containsKey(raw)) return raw
         return LEGACY_CATEGORY_MAP[raw]
     }
@@ -819,15 +845,28 @@ object VoicePool {
     fun voiceIdFor(category: String): String {
         val canonical = canonicalCategory(category)
             ?: throw IllegalArgumentException("Unknown voice category: $category")
-        return BY_CATEGORY.getValue(canonical).voiceId
+        val pack = activePackRef
+        if (pack != null) {
+            pack.voices.firstOrNull { it.category == canonical || it.id == canonical }?.let { return it.providerVoiceId }
+        }
+        return BY_CATEGORY[canonical]?.voiceId
+            ?: activeSpecs().firstOrNull()?.voiceId
+            ?: NARRATOR_VOICE_ID
     }
 
-    fun speedFor(category: String): Float? = canonicalCategory(category)?.let { BY_CATEGORY[it]?.speed }
+    fun speedFor(category: String): Float? {
+        val canonical = canonicalCategory(category) ?: return null
+        val pack = activePackRef
+        if (pack != null) {
+            pack.voices.firstOrNull { it.category == canonical || it.id == canonical }?.let { return it.params.speed }
+        }
+        return BY_CATEGORY[canonical]?.speed
+    }
 
     /**
-     * Normalizes any stored voice identifier — Qwen voice ID, Cloud DB primary key (`voi_qw_*`,
-     * `voi_sf_*`, `sf_*`), current or legacy category key, or legacy 32-hex Fish Audio ID —
-     * into a valid `qwen-audio-3.0-tts-flash` voice parameter.
+     * Normalizes any stored voice identifier — active Voice Pack entry, Qwen voice ID,
+     * current or legacy category key, or legacy 32-hex Fish Audio ID —
+     * into a valid provider voice parameter.
      */
     fun resolveQwenVoiceId(
         raw: String?,
@@ -835,22 +874,34 @@ object VoicePool {
         hintCategory: String? = null,
     ): String {
         val trimmed = raw?.trim().orEmpty()
+        val pack = activePackRef
         if (trimmed.isNotEmpty()) {
+            if (pack != null) {
+                pack.voices.firstOrNull { it.providerVoiceId == trimmed }?.let { return it.providerVoiceId }
+                pack.voices.firstOrNull { it.id == trimmed || it.category == trimmed }?.let { return it.providerVoiceId }
+                // For non-Qwen packs (e.g. OpenAI / Fish / Custom), preserve explicit custom voice IDs
+                if (SondyVoicePack.normalizeProvider(pack.provider) != "qwen") {
+                    return trimmed
+                }
+            }
             BY_VOICE_ID[trimmed]?.let { return it.voiceId }
             if (QWEN_VOICE_ID_REGEX.matches(trimmed)) return trimmed
-            canonicalCategory(trimmed)?.let { return BY_CATEGORY.getValue(it).voiceId }
+            canonicalCategory(trimmed)?.let { return voiceIdFor(it) }
             val stripped = trimmed
                 .removePrefix("voi_qw_")
                 .removePrefix("voi_sf_")
                 .removePrefix("sf_")
-            canonicalCategory(stripped)?.let { return BY_CATEGORY.getValue(it).voiceId }
+            canonicalCategory(stripped)?.let { return voiceIdFor(it) }
             if (FISH_HEX_ID_REGEX.matches(trimmed)) {
                 LEGACY_FISH_HEX_TO_CATEGORY[trimmed.lowercase()]?.let { legacyCat ->
-                    canonicalCategory(legacyCat)?.let { return BY_CATEGORY.getValue(it).voiceId }
+                    canonicalCategory(legacyCat)?.let { return voiceIdFor(it) }
                 }
             }
         }
-        canonicalCategory(hintCategory)?.let { return BY_CATEGORY.getValue(it).voiceId }
+        canonicalCategory(hintCategory)?.let { return voiceIdFor(it) }
+        if (pack != null && SondyVoicePack.normalizeProvider(pack.provider) != "qwen") {
+            return pack.defaultNarrator()?.providerVoiceId ?: fallback
+        }
         return fallback
     }
 
@@ -866,6 +917,14 @@ object VoicePool {
     fun fallbackCategory(gender: String?, importance: String?): String {
         val g = (gender ?: "unknown").trim().lowercase()
         val imp = (importance ?: "minor").trim().lowercase()
+        val pack = activePackRef
+        if (pack != null && pack.id != SondyVoicePack.BUILTIN_QWEN_ID) {
+            val candidates = pack.autoCastVoices()
+            val match = candidates.firstOrNull { it.gender == g && it.tier == imp }
+                ?: candidates.firstOrNull { it.gender == g }
+                ?: candidates.firstOrNull()
+            if (match != null) return match.category.ifBlank { match.id }
+        }
         return when {
             g == "female" && imp == "protagonist" -> "female_lead_gentle"
             g == "female" && imp == "supporting" -> "female_lively"
@@ -877,10 +936,15 @@ object VoicePool {
     }
 
     /**
-     * Compact voice pool block injected into the sparse-annotation DeepSeek prompt.
-     * Excludes default narrator so characters never collide with narrator voice, and omits
-     * verbose preview URLs / tags to keep prompt tokens tight and casting accuracy high.
+     * Compact voice pool block injected into the sparse-annotation LLM prompt.
+     * Uses the active Voice Pack when configured, excluding default narrator so characters
+     * never collide with narrator voice.
      */
-    fun poolForLlm(): String =
-        CHARACTER_CATEGORIES.joinToString("\n") { "${it.category}: ${it.label}" }
+    fun poolForLlm(): String {
+        val pack = activePackRef
+        if (pack != null) {
+            return pack.toLlmPoolPrompt()
+        }
+        return CHARACTER_CATEGORIES.joinToString("\n") { "${it.category}: ${it.label}" }
+    }
 }

@@ -54,8 +54,6 @@ import sondy.fasite.bluebridge.data.prefs.LibraryViewMode
 import sondy.fasite.bluebridge.designsystem.*
 import sondy.fasite.bluebridge.engine.GenerationStage
 import sondy.fasite.bluebridge.engine.TaskState
-import sondy.fasite.bluebridge.network.ServerClock
-import sondy.fasite.bluebridge.network.dto.QuotaWindowKind
 import sondy.fasite.bluebridge.player.PlayerUiState
 import java.util.Calendar
 
@@ -63,10 +61,8 @@ import java.util.Calendar
 fun HomeScreen(
     uiState: SondyUiState,
     playerState: PlayerUiState,
-    serverClock: ServerClock,
     onOpenImport: () -> Unit,
     onLoadDebugSample: () -> Unit,
-    onOpenQuota: () -> Unit,
     onOpenGenerating: (String) -> Unit,
     onPauseTask: (String) -> Unit,
     onResumeTask: (String) -> Unit,
@@ -74,24 +70,19 @@ fun HomeScreen(
     onOpenPlayer: (String) -> Unit,
     onTogglePlayer: () -> Unit,
     onOpenLibraryTab: () -> Unit,
-    onOpenAnnouncements: () -> Unit,
     onOpenVoices: () -> Unit = {},
-    onOpenSubscription: () -> Unit = {},
+    onOpenModels: () -> Unit = {},
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
-    val exhausted = uiState.exhaustedQuotaWindows
-    val low = uiState.lowQuotaWindows
-    val timeGreeting = remember(uiState.user?.githubLogin) {
-        val period = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+    val timeGreeting = remember {
+        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
             in 5..11 -> "早上好"
             in 12..13 -> "中午好"
             in 14..17 -> "下午好"
             in 18..22 -> "晚上好"
             else -> "夜深了"
         }
-        val name = uiState.user?.githubLogin?.trim().orEmpty()
-        if (name.isNotEmpty()) "$period，$name" else period
     }
 
     LazyColumn(
@@ -107,100 +98,21 @@ fun HomeScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
-        // Top Brand Row + Optional Quota Warning Pill
+        // Top Brand Row: Sondy Wordmark + minimal local-time greeting only
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f).padding(end = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    SondyWordmark(width = 78.dp)
-                    Text(
-                        text = timeGreeting,
-                        style = type.caption.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                        color = colors.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                when {
-                    exhausted.isNotEmpty() -> {
-                        Surface(
-                            onClick = onOpenQuota,
-                            shape = CircleShape,
-                            color = colors.dangerSoft,
-                            modifier = Modifier.height(32.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                SondyIcon(SondyIconName.Timer, size = 14.dp, tint = colors.danger)
-                                Text("额度已耗尽", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.danger)
-                            }
-                        }
-                    }
-                    low.isNotEmpty() -> {
-                        val first = low.first()
-                        Surface(
-                            onClick = onOpenQuota,
-                            shape = CircleShape,
-                            color = colors.warnSoft,
-                            modifier = Modifier.height(32.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                SondyIcon(SondyIconName.Timer, size = 14.dp, tint = colors.warn)
-                                Text(
-                                    "${first.parsedKind.displayLabel}余 ${first.remainingIntPercent}%",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.warn,
-                                )
-                            }
-                        }
-                    }
-                    uiState.announcements.isNotEmpty() -> {
-                        Surface(
-                            onClick = onOpenAnnouncements,
-                            shape = CircleShape,
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.line),
-                            modifier = Modifier.height(32.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                SondyIcon(SondyIconName.Bell, size = 14.dp, tint = colors.ink2)
-                                Text("公告", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.ink2)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (uiState.isAccountBanned) {
-            item { SondyOfflineBanner("当前账户已被限制访问，本地作品与音频仍可继续收听与导出") }
-        } else if (uiState.isOffline) {
-            item { SondyOfflineBanner() }
-        }
-
-        val maintNote = uiState.appConfig?.maintenanceNotice.orEmpty()
-        if (uiState.appConfig?.maintenance?.global == true || maintNote.isNotBlank()) {
-            item {
-                SondyOfflineBanner(
-                    text = maintNote.ifBlank { "服务正在维护中，本地书库与已生成音频仍可正常收听" },
+                SondyWordmark(width = 78.dp)
+                Text(
+                    text = timeGreeting,
+                    style = type.caption.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                    color = colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -331,7 +243,7 @@ fun HomeScreen(
                                 border = BorderStroke(1.dp, colors.line),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .sondyBouncyClick { onOpenSubscription() },
+                                    .sondyBouncyClick { onOpenModels() },
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -344,14 +256,18 @@ fun HomeScreen(
                                             .background(colors.paper2),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        SondyIcon(SondyIconName.Star, size = 17.dp, tint = colors.ink2)
+                                        SondyIcon(SondyIconName.Model, size = 17.dp, tint = colors.ink2)
                                     }
                                     Text(
-                                        text = uiState.subscription?.parsedPlan?.displayName ?: "Free",
+                                        text = "模型管理",
                                         style = type.head.copy(fontSize = 15.sp),
                                         color = colors.ink,
                                     )
-                                    Text("订阅与三段额度", style = type.caption, color = colors.ink3)
+                                    Text(
+                                        text = if (uiState.hasReadyLlm && uiState.hasReadyTts) "已就绪" else "配置 API 密钥",
+                                        style = type.caption,
+                                        color = colors.ink3,
+                                    )
                                 }
                             }
                         }
@@ -368,8 +284,6 @@ fun HomeScreen(
                 if (activeBook.latestTask != null) {
                     HomeTaskInkCard(
                         item = activeBook,
-                        isOffline = uiState.isOffline,
-                        serverClock = serverClock,
                         onClick = { onOpenBook(activeBook.book.bookId) },
                         onPause = { onPauseTask(activeBook.latestTask.taskId) },
                         onResume = { onResumeTask(activeBook.latestTask.taskId) },
@@ -533,8 +447,6 @@ fun HomeScreen(
 @Composable
 private fun HomeTaskInkCard(
     item: BookWithChapters,
-    isOffline: Boolean,
-    serverClock: ServerClock,
     onClick: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -549,16 +461,14 @@ private fun HomeTaskInkCard(
 
     val (dotColor, statusText) = when {
         state == TaskState.FAILED -> Color(0xFFE17C63) to "生成中断"
-        state == TaskState.WAITING_QUOTA -> colors.ochre to "等待额度恢复"
         state == TaskState.PAUSED -> colors.ochre to "已暂停"
-        state == TaskState.WAITING_NETWORK || isOffline -> colors.ochre to "等待网络"
+        state == TaskState.WAITING_NETWORK -> colors.ochre to "等待网络"
         else -> colors.panelAccent to "正在生成"
     }
 
     val stageLine = when (state) {
         TaskState.FAILED -> task.errorMessage ?: "章节生成失败"
-        TaskState.WAITING_QUOTA -> "内置额度已用完，恢复后可手动继续"
-        TaskState.PAUSED -> "已手动暂停"
+        TaskState.PAUSED -> task.errorMessage ?: "已手动暂停"
         TaskState.WAITING_NETWORK -> "网络恢复后继续"
         else -> "${stage?.displayLabel ?: "准备中"} · 第 ${minOf(task.completedChapters + 1, task.totalChapters)} 章"
     }
@@ -605,7 +515,7 @@ private fun HomeTaskInkCard(
                 progress = progress,
                 height = 30.dp,
                 onInkPanel = true,
-                animated = state == TaskState.RUNNING && !isOffline,
+                animated = state == TaskState.RUNNING,
             )
             Spacer(Modifier.height(10.dp))
             Row(
@@ -624,7 +534,6 @@ private fun HomeTaskInkCard(
                     )
                     val rightHint = when (state) {
                         TaskState.FAILED -> "可重试"
-                        TaskState.WAITING_QUOTA -> serverClock.formatResetLabel(task.eligibleAt ?: task.nextRecoveryAt)
                         TaskState.PAUSED -> "可随时继续"
                         else -> "后台准备中"
                     }
@@ -664,7 +573,6 @@ private fun ShelfBookCard(
     val type = SondyTheme.typography
     val taskState = item.latestTask?.taskState
     val badgeInfo: Pair<String, Color>? = when {
-        taskState == TaskState.WAITING_QUOTA.name -> "等待额度" to Color(0xE69A6C28)
         taskState == TaskState.RUNNING.name || taskState == TaskState.QUEUED.name -> "生成中" to Color(0xE03C5A4B)
         item.failedCount > 0 || taskState == TaskState.FAILED.name -> "有失败" to Color(0xE0A4422F)
         else -> null
@@ -775,7 +683,7 @@ fun LibraryScreen(
                     LibraryFilter.ALL -> true
                     LibraryFilter.GENERATING -> item.latestTask?.taskState in setOf(
                         TaskState.QUEUED.name, TaskState.RUNNING.name, TaskState.PAUSED.name,
-                        TaskState.WAITING_QUOTA.name, TaskState.WAITING_NETWORK.name, TaskState.FAILED.name,
+                        TaskState.WAITING_NETWORK.name, TaskState.FAILED.name,
                     )
                     LibraryFilter.COMPLETED -> item.totalCount > 0 && item.doneCount == item.totalCount
                 }
@@ -887,7 +795,7 @@ fun LibraryScreen(
                     LibraryFilter.GENERATING -> uiState.books.count {
                         it.latestTask?.taskState in setOf(
                             TaskState.QUEUED.name, TaskState.RUNNING.name, TaskState.PAUSED.name,
-                            TaskState.WAITING_QUOTA.name, TaskState.FAILED.name,
+                            TaskState.FAILED.name,
                         )
                     }
                     LibraryFilter.COMPLETED -> uiState.books.count { it.totalCount > 0 && it.doneCount == it.totalCount }

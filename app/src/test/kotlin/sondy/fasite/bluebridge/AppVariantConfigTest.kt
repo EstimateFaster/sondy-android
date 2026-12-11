@@ -11,12 +11,10 @@ import sondy.fasite.bluebridge.engine.EngineType
 class AppVariantConfigTest {
 
     @Test
-    fun baseUrlAndAppLinkAreHttpsAndMatchProduction() {
-        assertTrue(BuildConfig.CLOUD_BASE_URL.startsWith("https://"))
-        assertEquals("/app/auth/callback", BuildConfig.APP_LINK_PATH)
-        assertEquals("production", BuildConfig.ENV_NAME)
-        assertEquals("https://sondy.fasite.cc", BuildConfig.CLOUD_BASE_URL)
-        assertEquals("sondy.fasite.cc", BuildConfig.APP_LINK_HOST)
+    fun openSourceRepoUrlsAreHttpsAndEnvIsOpenSource() {
+        assertTrue(BuildConfig.GITHUB_REPO_URL.startsWith("https://github.com/"))
+        assertTrue(BuildConfig.GITHUB_ISSUES_URL.startsWith("https://github.com/"))
+        assertEquals("opensource", BuildConfig.ENV_NAME)
     }
 
     @Test

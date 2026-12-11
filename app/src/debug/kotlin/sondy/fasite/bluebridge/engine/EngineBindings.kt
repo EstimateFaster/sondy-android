@@ -9,8 +9,6 @@ import sondy.fasite.bluebridge.data.db.SondyDatabase
 import sondy.fasite.bluebridge.data.importer.TxtImportEngine
 import sondy.fasite.bluebridge.data.security.SecureModelKeyStore
 import sondy.fasite.bluebridge.data.storage.LocalStorageManager
-import sondy.fasite.bluebridge.network.SondyApiClient
-import sondy.fasite.bluebridge.network.dto.QuotaDto
 import java.io.ByteArrayInputStream
 
 /**
@@ -24,9 +22,7 @@ object EngineBindings {
         context: Context,
         database: SondyDatabase,
         storage: LocalStorageManager,
-        apiClientProvider: () -> SondyApiClient,
         modelKeyStore: SecureModelKeyStore,
-        onQuotaUpdated: (QuotaDto) -> Unit = {},
         useMockEngine: Boolean = false,
     ): GenerationEngine =
         if (useMockEngine) {
@@ -36,9 +32,7 @@ object EngineBindings {
                 appContext = context.applicationContext,
                 database = database,
                 storage = storage,
-                apiClientProvider = apiClientProvider,
                 modelKeyStore = modelKeyStore,
-                onQuotaUpdated = onQuotaUpdated,
             )
         }
 

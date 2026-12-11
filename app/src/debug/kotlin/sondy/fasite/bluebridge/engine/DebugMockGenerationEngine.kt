@@ -59,7 +59,7 @@ class DebugMockGenerationEngine(
             chapterIdsJson = json.encodeToString(request.chapterIds.map { it.value }),
             llmProfileName = request.llmProfileRef.displayName,
             ttsProfileName = request.ttsProfileRef.displayName,
-            usesBuiltinQuota = request.usesBuiltinQuota,
+            usesBuiltinQuota = false,
             createdAt = now,
             updatedAt = now,
         )
@@ -133,20 +133,6 @@ class DebugMockGenerationEngine(
         val current = database.taskDao().getTask(taskId.value) ?: return
         database.taskDao().upsertTask(
             current.copy(taskState = TaskState.CANCELLED.name, updatedAt = System.currentTimeMillis()),
-        )
-    }
-
-    suspend fun simulateWaitingQuota(taskId: TaskId, blockedWindows: List<String>, nextRecoveryAt: String?) {
-        runningJobs.remove(taskId.value)?.cancel()
-        val current = database.taskDao().getTask(taskId.value) ?: return
-        database.taskDao().upsertTask(
-            current.copy(
-                taskState = TaskState.WAITING_QUOTA.name,
-                blockedWindowsJson = json.encodeToString(blockedWindows),
-                nextRecoveryAt = nextRecoveryAt,
-                eligibleAt = nextRecoveryAt,
-                updatedAt = System.currentTimeMillis(),
-            ),
         )
     }
 
@@ -271,9 +257,6 @@ private fun TaskEntity.toSnapshot(json: Json): GenerationSnapshot = GenerationSn
     currentChapterId = currentChapterId?.let { ChapterId(it) },
     stage = stage?.let { runCatching { GenerationStage.valueOf(it) }.getOrNull() },
     progressFraction = progressFraction,
-    blockedWindows = runCatching { json.decodeFromString<List<String>>(blockedWindowsJson) }.getOrDefault(emptyList()),
-    nextRecoveryAt = nextRecoveryAt,
-    eligibleAt = eligibleAt,
     errorCode = errorCode,
     errorMessage = errorMessage,
     engineType = runCatching { EngineType.valueOf(engineType) }.getOrDefault(EngineType.MOCK),

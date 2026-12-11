@@ -123,57 +123,6 @@ class PlannerTtsAndAudioTest {
     }
 
     @Test
-    fun leaseCryptoDecryptsEnvelopeRejectsTamperedAadAndClearsSecret() {
-        val pair = LeaseCryptoClient.generateEphemeralRsaKeyPair()
-        val aad = "sondy-lease-v1|usr_1|ses_1|lse_1|llm|2026-12-06T02:00:00Z"
-        val secretApiKey = "sk-ephemeral-secret-test-999999"
-
-        // Encrypt using identical RSA-OAEP-SHA256 + AES-256-GCM algorithm as Sondy Cloud Worker
-        val rng = SecureRandom()
-        val cek = ByteArray(32).also { rng.nextBytes(it) }
-        val iv = ByteArray(12).also { rng.nextBytes(it) }
-        val aes = Cipher.getInstance("AES/GCM/NoPadding")
-        aes.init(Cipher.ENCRYPT_MODE, SecretKeySpec(cek, "AES"), GCMParameterSpec(128, iv))
-        aes.updateAAD(aad.toByteArray(Charsets.UTF_8))
-        val ciphertext = aes.doFinal("""{"apiKey":"$secretApiKey"}""".toByteArray(Charsets.UTF_8))
-
-        val rsa = Cipher.getInstance("RSA/ECB/OAEPPadding")
-        rsa.init(
-            Cipher.ENCRYPT_MODE,
-            pair.keyPair.public,
-            OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT),
-        )
-        val wrapped = rsa.doFinal(cek)
-        val b64 = Base64.getUrlEncoder().withoutPadding()
-
-        val secret = LeaseCryptoClient.decryptLeaseEnvelope(
-            privateKeyPair = pair,
-            wrappedKeyBase64Url = b64.encodeToString(wrapped),
-            ivBase64Url = b64.encodeToString(iv),
-            ciphertextBase64Url = b64.encodeToString(ciphertext),
-            aad = aad,
-        )
-        assertEquals(secretApiKey, secret.asStringOrThrow())
-        secret.close()
-        assertTrue(secret.isCleared)
-
-        // Tampered AAD must fail authentication
-        var tamperFailed = false
-        try {
-            LeaseCryptoClient.decryptLeaseEnvelope(
-                privateKeyPair = pair,
-                wrappedKeyBase64Url = b64.encodeToString(wrapped),
-                ivBase64Url = b64.encodeToString(iv),
-                ciphertextBase64Url = b64.encodeToString(ciphertext),
-                aad = aad.replace("usr_1", "usr_2"),
-            )
-        } catch (_: Exception) {
-            tamperFailed = true
-        }
-        assertTrue(tamperFailed)
-    }
-
-    @Test
     fun audioAssemblerProducesNormalized128kMp3FromStitchedUnits() {
         val dir = Files.createTempDirectory("sondy-stitch-test").toFile()
         try {

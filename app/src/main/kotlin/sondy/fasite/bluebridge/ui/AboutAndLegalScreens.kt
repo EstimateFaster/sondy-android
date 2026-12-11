@@ -5,11 +5,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,8 +21,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sondy.fasite.bluebridge.BuildConfig
-import sondy.fasite.bluebridge.SondyUiState
 import sondy.fasite.bluebridge.designsystem.*
+import sondy.fasite.bluebridge.network.AppUpdateInfo
 
 data class LegalSection(
     val number: String,
@@ -38,164 +39,160 @@ data class LegalDocument(
     val sections: List<LegalSection>,
 )
 
-/**
- * Formal commercial-grade Terms of Service & Privacy Policy for Sondy.
- * Shared consistently between unauthenticated WelcomeAuthScreen and Settings/About screens.
- */
-object SondyLegalDocuments {
+data class OpenSourceCreditItem(
+    val name: String,
+    val license: String,
+    val role: String,
+    val url: String,
+)
 
-    val termsOfService = LegalDocument(
-        title = "Sondy 用户服务协议",
-        subtitle = "适用于 Sondy 客户端及相关在线服务",
-        version = "v1.0",
-        effectiveDate = "2026 年 12 月 5 日",
-        summaryHighlight = "Sondy 坚持「本地优先」理念：您导入的小说文本、章节、封面与音频默认仅保存在您的手机本地；账户信息、订阅权益、订单及使用额度通过安全网络实时同步。",
-        sections = listOf(
-            LegalSection(
-                number = "第一条",
-                title = "导言与协议确认",
-                paragraphs = listOf(
-                    "欢迎使用 Sondy 客户端及相关在线服务（以下统称「本服务」）。在您登录、订阅或使用本服务前，请仔细阅读并充分理解本协议全部条款，特别是涉及订阅费用、使用额度、知识产权与责任限制的条款。",
-                    "当您点击「使用 GitHub 登录」、开通或续费订阅方案，或实际使用本服务的任一功能，即视为您已阅读、理解并同意接受本协议的约束。如您不同意本协议任何内容，请立即停止使用本服务。",
+data class OpenSourceCreditGroup(
+    val category: String,
+    val items: List<OpenSourceCreditItem>,
+)
+
+object SondyOpenSourceCatalog {
+
+    val creditGroups: List<OpenSourceCreditGroup> = listOf(
+        OpenSourceCreditGroup(
+            category = "排版字体",
+            items = listOf(
+                OpenSourceCreditItem(
+                    name = "Newsreader",
+                    license = "SIL OFL 1.1",
+                    role = "衬线展示与正文排版字体（Production Type）",
+                    url = "https://github.com/productiontype/Newsreader",
+                ),
+                OpenSourceCreditItem(
+                    name = "Instrument Sans",
+                    license = "SIL OFL 1.1",
+                    role = "界面无衬线字体（Instrument）",
+                    url = "https://github.com/Instrument/instrument-sans",
+                ),
+                OpenSourceCreditItem(
+                    name = "IBM Plex Mono",
+                    license = "SIL OFL 1.1",
+                    role = "等宽数字与技术标识字体（IBM Corp.）",
+                    url = "https://github.com/IBM/plex",
                 ),
             ),
-            LegalSection(
-                number = "第二条",
-                title = "服务内容与本地存储原则",
-                paragraphs = listOf(
-                    "Sondy 是一款面向个人阅读与听书场景的原生有声书应用，提供本地 TXT 文本导入、章节自动识别、书库管理、个性化封面、音频播放与导出，以及配套的账户登录、订阅管理、额度查询与精选音色目录服务。",
-                    "本服务遵循「本地优先」原则：您导入的小说原文、音频文件及本地封面仅存储于您的设备本地空间，Sondy 不会自动将其上传或同步备份。如您卸载应用、清除应用数据或更换设备，请提前导出重要音频文件。",
+        ),
+        OpenSourceCreditGroup(
+            category = "有声书引擎与音频处理",
+            items = listOf(
+                OpenSourceCreditItem(
+                    name = "jump3r",
+                    license = "LGPL-2.1",
+                    role = "纯 Java/Kotlin 本地 MP3 编码库（基于 LAME 移植）",
+                    url = "https://github.com/Sciss/jump3r",
+                ),
+                OpenSourceCreditItem(
+                    name = "AndroidX Media3 / ExoPlayer",
+                    license = "Apache-2.0",
+                    role = "本地有声书播放、后台 MediaSession 与倍速控制",
+                    url = "https://github.com/androidx/media",
+                ),
+                OpenSourceCreditItem(
+                    name = "Story Forge（选角分类参考）",
+                    license = "MIT",
+                    role = "多角色有声书角色音色分类体系设计参考",
+                    url = "https://github.com/EstimateFaster/sondy-android",
                 ),
             ),
-            LegalSection(
-                number = "第三条",
-                title = "账户授权与使用安全",
-                paragraphs = listOf(
-                    "您可通过 GitHub 账号授权登录本服务。我们仅获取您的公开账户标识（用户名与头像）用于创建和维护您的 Sondy 账户，不会请求或访问您的代码仓库或私有数据。",
-                    "您应妥善保管您的设备与账号权限。如发现账号存在未授权登录或异常使用，可随时在应用「设置 → 退出登录」中注销当前设备，或前往 GitHub 账号设置取消授权。",
+        ),
+        OpenSourceCreditGroup(
+            category = "Android 与基础设施",
+            items = listOf(
+                OpenSourceCreditItem(
+                    name = "Kotlin / Coroutines / Serialization",
+                    license = "Apache-2.0",
+                    role = "核心开发语言、异步并发调度与 JSON 序列化（JetBrains）",
+                    url = "https://github.com/JetBrains/kotlin",
+                ),
+                OpenSourceCreditItem(
+                    name = "Jetpack Compose & Material 3",
+                    license = "Apache-2.0",
+                    role = "声明式原生界面与动效框架（AndroidX）",
+                    url = "https://developer.android.com/jetpack/compose",
+                ),
+                OpenSourceCreditItem(
+                    name = "AndroidX Room & DataStore",
+                    license = "Apache-2.0",
+                    role = "本机书库持久化、断点状态与偏好存储",
+                    url = "https://developer.android.com/jetpack/androidx/releases/room",
+                ),
+                OpenSourceCreditItem(
+                    name = "AndroidX Navigation & Browser",
+                    license = "Apache-2.0",
+                    role = "应用内路由导航与外部链接安全跳转",
+                    url = "https://developer.android.com/jetpack/androidx/releases/navigation",
+                ),
+                OpenSourceCreditItem(
+                    name = "OkHttp",
+                    license = "Apache-2.0",
+                    role = "直连模型服务商 API 与 GitHub Releases 更新检查（Square）",
+                    url = "https://github.com/square/okhttp",
+                ),
+                OpenSourceCreditItem(
+                    name = "Coil",
+                    license = "Apache-2.0",
+                    role = "本机自定义封面图片加载与裁剪预览",
+                    url = "https://github.com/coil-kt/coil",
                 ),
             ),
-            LegalSection(
-                number = "第四条",
-                title = "订阅服务、支付方式与使用额度",
-                paragraphs = listOf(
-                    "本服务提供 Free（免费）、Go、Plus 与 Pro 等不同档位的订阅方案。您可根据当前开放的支付渠道（包括兑换码及陆续支持的微信支付、支付宝、云闪付等方式）完成开通、续费或更换方案，具体价格与周期均以支付确认页展示为准。",
-                    "订阅规则说明：单次开通或续费均按单月周期计算，无自动续费扣款；如需更换为其他付费档位，需按目标方案原价购买新订阅，支付成功后立即替代当前订阅并开启全新单月周期。",
-                    "使用额度说明：各档位对应的五小时、每周及每月使用额度，是衡量内置生成能力可用容量的配额指标，并非预付现金、虚拟代币或可提现/可转让余额。订阅到期后，您已保存在本机的音频仍可永久免费收听与导出。",
-                    "订阅支付或兑换码使用完成并开通权益后，如无特别约定不支持撤销或退换；如因网络波动导致订单状态暂未更新，请在「订单记录」中刷新查看，切勿重复支付。",
-                ),
-            ),
-            LegalSection(
-                number = "第五条",
-                title = "用户内容与知识产权责任",
-                paragraphs = listOf(
-                    "您导入至本应用的文本、封面图片及其他素材，均由您自行取得并保有相应权利。您应确保上述内容来源合法，不侵犯任何第三方的著作权、商标权、隐私权或其他合法权益，且不包含法律法规禁止传播的内容。",
-                    "本服务仅作为个人本地听书与创作工具，不对您导入或导出的文本与音频进行内容留存；因您导入受版权保护的第三方作品而产生的任何版权争议或法律责任，由您自行承担。",
-                ),
-            ),
-            LegalSection(
-                number = "第六条",
-                title = "智能模型与自定义模型说明",
-                paragraphs = listOf(
-                    "当您使用内置智能语音合成能力时，待处理的文本片段会经由加密连接发送至模型服务完成处理与合成。",
-                    "Go 及以上有效订阅用户可自行配置第三方语言或语音模型服务。您填写的第三方密钥仅加密保存在本机，不会上传至 Sondy；相关连接与调用由您的设备直接与对应服务商通信，所产生的费用及合规责任由您与该服务商自行约定并承担。",
-                ),
-            ),
-            LegalSection(
-                number = "第七条",
-                title = "合理使用与账户限制",
-                paragraphs = listOf(
-                    "您不得对本服务进行逆向工程、恶意抓取、绕过额度限制、滥用兑换码、批量注册或发起任何影响服务正常运行的攻击行为。",
-                    "如经核实存在严重违约或滥用情形，Sondy 有权暂停或限制您的在线账户访问。账户受限期间，您仍可继续在本地访问、播放及导出此前已保存于设备上的作品与音频。",
-                ),
-            ),
-            LegalSection(
-                number = "第八条",
-                title = "协议修订与免责声明",
-                paragraphs = listOf(
-                    "Sondy 保留随产品演进与法规变化适时修订本协议的权利。重要变更将通过应用内公告或版本更新向您提示；变更生效后您继续使用本服务即视为接受更新后的条款。",
-                    "本服务按「现状」与「可用」状态提供。在法律允许的最大范围内，因不可抗力、基础网络故障、第三方服务中断或用户自行清除本机数据所致的损失，Sondy 不承担间接或附带赔偿责任。",
+        ),
+        OpenSourceCreditGroup(
+            category = "测试组件（仅开发与 CI）",
+            items = listOf(
+                OpenSourceCreditItem(
+                    name = "JUnit 4",
+                    license = "EPL-1.0",
+                    role = "JVM 单元测试框架",
+                    url = "https://github.com/junit-team/junit4",
                 ),
             ),
         ),
     )
 
-    val privacyPolicy = LegalDocument(
-        title = "Sondy 隐私政策",
-        subtitle = "透明说明我们如何收集、使用与保护您的个人信息",
-        version = "v1.0",
-        effectiveDate = "2026 年 12 月 5 日",
-        summaryHighlight = "我们坚持「最小化收集」与「作品不出本机」原则：您的小说原文、本地书库、播放进度和自定义模型密钥全部仅留存在您的设备本地；我们仅处理维持账号登录、订阅服务与额度统计所必需的最少信息。",
+    val privacyDocument = LegalDocument(
+        title = "隐私说明",
+        subtitle = "Sondy 开源版坚持纯本地运行、零账号、零遥测原则",
+        version = "v2.0",
+        effectiveDate = "2026 年 12 月 11 日",
+        summaryHighlight = "Sondy 不设开发者服务器，不要求登录账号，不收集任何使用统计、设备标识或用户行为数据。您导入的小说、生成的音频和配置的 API 密钥全部保存在本机。",
         sections = listOf(
             LegalSection(
-                number = "第一条",
-                title = "我们收集哪些信息",
+                number = "01",
+                title = "完全本地的数据存储",
                 paragraphs = listOf(
-                    "1. 账户基本信息：当您通过 GitHub 登录时，我们仅获取您的公开账户标识、用户名及头像，用于建立您的 Sondy 账户并在客户端展示。",
-                    "2. 订阅与订单信息：当您发起订阅、续费、更换方案或使用兑换码时，我们会记录订单编号、订阅档位、支付状态、服务周期与使用额度，用于为您开通并维护对应权益。",
-                    "3. 基础运行日志：为保障服务稳定与防止异常访问，系统仅保留脱敏后的基础请求日志与客户端版本号，绝不记录您的登录凭据、完整兑换码或作品文本。",
+                    "您导入的 TXT 小说原文、章节切分、剧本标注、角色绑定、封面图片、音色包及生成的有声书音频均保存在本机应用私有空间中，已禁用系统自动云备份。",
+                    "您在「模型管理」中填写的第三方 API 密钥使用 Android Keystore（AES-256-GCM）在设备本地加密保存，不会以明文存储，也不会随任何分享文件或音色包导出。",
                 ),
             ),
             LegalSection(
-                number = "第二条",
-                title = "哪些数据绝不上传",
+                number = "02",
+                title = "网络请求去向完全透明",
                 paragraphs = listOf(
-                    "• 您导入的本地 TXT 小说原文、章节切分结果与本地书库索引；",
-                    "• 您的自定义封面图片、本机音频文件、播放队列与收听进度；",
-                    "• 您在「自定义模型」中填写的第三方密钥、接口地址及直连测试内容。",
-                    "上述数据均严格隔离存储于本机应用私有空间，且已禁止系统云端自动备份，防止敏感信息外泄。",
+                    "1. 您配置的模型服务商：仅当您主动发起生成、逐句试听或连接测试时，应用会由本机直接向您填写的 LLM / TTS 接口地址发送必要文本，不经过任何中转服务器。",
+                    "2. 在线音色试听：当您试听内置音色包的预设试听音频时，应用直接请求对应官方公开试听文件地址。",
+                    "3. 版本更新检查：应用启动或您手动点击「检查更新」时，仅向 GitHub Releases 公开接口查询最新版本号，不携带任何个人身份信息。",
                 ),
             ),
             LegalSection(
-                number = "第三条",
-                title = "本机安全存储与传输加密",
+                number = "03",
+                title = "系统权限说明",
                 paragraphs = listOf(
-                    "您的登录凭据、本机账户缓存与自定义模型密钥，均采用设备硬件级安全加密后存储于本机。",
-                    "客户端全程使用 HTTPS 加密通信，严格校验连接安全性，防止凭据或账户信息在传输过程中被窃取或篡改。",
+                    "• 网络访问：用于直连您配置的模型服务商、试听音频及检查 GitHub 版本更新。",
+                    "• 后台媒体与数据同步服务：用于在锁屏或切至后台时持续播放有声书或完成章节合成任务。",
+                    "• 通知权限（可选）：用于展示后台播放控制或任务进度提示。",
+                    "• 文件读写：全程通过系统文件选择器（SAF）访问您主动选中的单个文件，不申请整机存储权限。",
                 ),
             ),
             LegalSection(
-                number = "第四条",
-                title = "系统权限使用说明",
+                number = "04",
+                title = "数据自主控制",
                 paragraphs = listOf(
-                    "• 网络访问：用于账号登录、同步订阅与额度、获取音色目录及检查版本更新。",
-                    "• 后台媒体播放：用于在锁屏或切换后台时持续稳定播放音频并展示媒体播放控制。",
-                    "• 通知权限（可选）：用于展示后台播放控制或任务进度；关闭该权限不影响正常导入与本地播放。",
-                    "• 文件导入与导出：全程通过系统文件选择器完成，仅访问您主动选中的单个文件，不申请整机存储读取权限。",
-                ),
-            ),
-            LegalSection(
-                number = "第五条",
-                title = "第三方服务与外部链接",
-                paragraphs = listOf(
-                    "• GitHub：用于账号授权登录，受 GitHub 隐私声明约束。",
-                    "• 第三方模型服务商（仅在您主动配置自定义模型并使用时）：请求将由本机直接发送至您配置的服务商，请查阅对应服务商的隐私政策。",
-                    "• 应用更新下载：当您确认下载新版本时，应用将通过系统浏览器打开官方 GitHub 发布页，由您自行确认安装。",
-                ),
-            ),
-            LegalSection(
-                number = "第六条",
-                title = "信息共享与披露",
-                paragraphs = listOf(
-                    "我们不会向任何第三方出售、出租或交易您的个人信息，也不接入商业广告追踪或第三方用户画像工具。",
-                    "仅在获得您的明确授权，或依据法律法规及主管部门合法要求时，我们才会在必要范围内依法配合提供相关信息。",
-                ),
-            ),
-            LegalSection(
-                number = "第七条",
-                title = "您的权利与数据自主管理",
-                paragraphs = listOf(
-                    "• 随时清理或删除本地数据：您可在「设置 → 存储与缓存」中一键清理缓存或删除全部本地作品，也可随时删除任一自定义模型配置及其本机密钥。",
-                    "• 退出登录：在「设置 → 退出登录」可立即退出当前账号并清除本机登录凭据与账户缓存，同时完整保留您的本地书库与音频。",
-                    "• 卸载清除：卸载本应用后，系统将彻底清除应用私有空间中的所有本地数据。",
-                ),
-            ),
-            LegalSection(
-                number = "第八条",
-                title = "未成年人保护与政策更新",
-                paragraphs = listOf(
-                    "本服务主要面向具备完全民事行为能力的成年用户。若您为未满 18 周岁的未成年人，请在监护人阅读并同意本政策后，在监护人指导下使用本服务。",
-                    "如本隐私政策发生实质性变更，我们将通过应用内公告清晰告知您。您随时可在「设置 → 隐私政策」或「设置 → 关于 Sondy」中查阅最新版本。",
+                    "您可随时在「工坊 → 存储与缓存」中清理临时缓存或删除全部本地作品，也可以在「模型管理」中随时移除任意配置及其加密密钥。卸载应用将彻底清除所有本机数据。",
                 ),
             ),
         ),
@@ -204,15 +201,17 @@ object SondyLegalDocuments {
 
 @Composable
 fun AboutScreen(
-    uiState: SondyUiState,
     onBack: () -> Unit,
-    onOpenTerms: () -> Unit,
+    onOpenCredits: () -> Unit,
     onOpenPrivacy: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onCheckUpdates: ((AppUpdateInfo?, String?) -> Unit) -> Unit,
 ) {
     val colors = SondyTheme.colors
     val type = SondyTheme.typography
     val heroStart = Color(0xFF191510)
-    val connectionLabel = if (uiState.isOffline) "当前离线" else "连接正常"
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateResult by remember { mutableStateOf<Pair<AppUpdateInfo?, String?>?>(null) }
 
     Column(
         modifier = Modifier
@@ -231,7 +230,7 @@ fun AboutScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            // Editorial Brand Showcase Card with organic flowing fluid ripple background
+            // Editorial Brand Showcase Card
             item {
                 SondyRevealBlock(delayMillis = 20) {
                     val shape = RoundedCornerShape(26.dp)
@@ -262,7 +261,7 @@ fun AboutScreen(
                                 color = Color(0xFFF4F0E7),
                             )
                             Text(
-                                text = "书库、剧本与作品仅在本地存储；生成时文本直接发送至所选模型服务，云端不代理、不留存任何小说正文与音频。",
+                                text = "开源、免费、无需登录、本地优先的 AI 多角色有声书生成工具。书库与音频保存在本机，直接与您配置的模型服务交互。",
                                 style = type.caption.copy(lineHeight = 19.sp),
                                 color = Color(0xB8F4F0E7),
                             )
@@ -288,7 +287,7 @@ fun AboutScreen(
                                     color = Color(0x26D98B6A),
                                 ) {
                                     Text(
-                                        text = "Build ${BuildConfig.VERSION_CODE}",
+                                        text = "Open Source",
                                         style = type.mono.copy(fontSize = 11.5.sp),
                                         color = Color(0xFFF2B394),
                                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
@@ -315,85 +314,67 @@ fun AboutScreen(
                         )
                         AboutPillarChip(
                             icon = SondyIconName.Lock,
-                            title = "本机加密",
-                            desc = "设备硬件级凭据保护",
+                            title = "自主可控",
+                            desc = "无登录 · 密钥本机加密",
                             modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
 
-            // App & Service Info
+            // Open Source & Updates
             item {
                 Column {
-                    Text("应用信息", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
+                    Text("项目与更新", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
                     Spacer(Modifier.height(6.dp))
                     HorizontalDivider(color = colors.line)
                     SondyRow(
-                        title = "当前版本",
-                        icon = SondyIconName.Book,
+                        title = "GitHub 开源仓库",
+                        icon = SondyIconName.Github,
+                        subtitle = "查看源码、提交 PR 或参与讨论",
+                        onClick = { onOpenExternalUrl(BuildConfig.GITHUB_REPO_URL) },
+                    )
+                    SondyRow(
+                        title = "问题反馈与建议",
+                        icon = SondyIconName.Info,
+                        subtitle = "在 GitHub Issues 提交 Bug 或功能建议",
+                        onClick = { onOpenExternalUrl(BuildConfig.GITHUB_ISSUES_URL) },
+                    )
+                    SondyRow(
+                        title = if (checkingUpdate) "正在检查更新…" else "检查版本更新",
+                        icon = SondyIconName.Refresh,
                         value = "v${BuildConfig.VERSION_NAME}",
-                        showChevron = false,
-                    )
-                    SondyRow(
-                        title = "服务状态",
-                        icon = SondyIconName.Layers,
-                        value = connectionLabel,
-                        showChevron = false,
-                    )
-                    SondyRow(
-                        title = "系统要求",
-                        icon = SondyIconName.System,
-                        value = "Android 12 及以上",
-                        showChevron = false,
+                        onClick = {
+                            if (!checkingUpdate) {
+                                checkingUpdate = true
+                                onCheckUpdates { rel, err ->
+                                    checkingUpdate = false
+                                    updateResult = rel to err
+                                }
+                            }
+                        },
                     )
                 }
             }
 
-            // Legal & Compliance
+            // Credits & Privacy
             item {
                 Column {
-                    Text("条款与合规", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
+                    Text("致谢与隐私", style = type.caption.copy(fontWeight = FontWeight.SemiBold), color = colors.ink3)
                     Spacer(Modifier.height(6.dp))
                     HorizontalDivider(color = colors.line)
                     SondyRow(
-                        title = "用户服务协议",
-                        icon = SondyIconName.FileIcon,
-                        subtitle = "服务范围、订阅与支付规则、知识产权",
-                        onClick = onOpenTerms,
+                        title = "开源致谢",
+                        icon = SondyIconName.Layers,
+                        subtitle = "字体、核心音频引擎与第三方依赖许可",
+                        onClick = onOpenCredits,
                     )
                     SondyRow(
-                        title = "隐私政策",
+                        title = "隐私说明",
                         icon = SondyIconName.Shield,
-                        subtitle = "最小化收集、本机加密存储与数据权利",
+                        subtitle = "纯本地运行，零账号与零数据收集",
                         onClick = onOpenPrivacy,
                     )
-                }
-            }
-
-            // Craft & Open-Source Credits
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.line),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "排版与开源致谢",
-                            style = type.head.copy(fontSize = 15.sp),
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = "界面字体采用 SIL OFL 1.1 开源许可的 Newsreader、Instrument Sans 与 IBM Plex Mono；内置语音合成由阿里云百炼千问（qwen-audio-3.0-tts-flash）驱动，角色选角分类体系参考 Story Forge（MIT License）；本地 MP3 编码采用 jump3r（LGPL-2.1），M4B 封装基于 Android 原生 MediaCodec/MediaMuxer；应用基于 Kotlin、Jetpack Compose、Material 3、AndroidX Media3 与 Room 原生构建。",
-                            style = type.caption.copy(lineHeight = 19.sp),
-                            color = colors.ink2,
-                        )
-                    }
                 }
             }
 
@@ -407,17 +388,150 @@ fun AboutScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "© 2026 Sondy. All rights reserved.",
+                        text = "© 2026 Sondy Contributors",
                         style = type.mono.copy(fontSize = 11.5.sp),
                         color = colors.ink3,
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = "Resonance Editorial Edition",
+                        text = "Resonance Open Source Edition · Android 12+",
                         style = type.caption,
                         color = colors.ink4,
                         textAlign = TextAlign.Center,
                     )
+                }
+            }
+        }
+    }
+
+    if (updateResult != null) {
+        val (updateInfo, err) = updateResult!!
+        val hasNewer = updateInfo != null && updateInfo.hasUpdate
+        AlertDialog(
+            onDismissRequest = { updateResult = null },
+            containerColor = colors.surface2,
+            title = {
+                Text(
+                    text = when {
+                        err != null -> "检查更新失败"
+                        hasNewer -> "发现新版本 v${updateInfo!!.versionName}"
+                        else -> "已是最新版本"
+                    },
+                    fontFamily = type.serifFamily,
+                    fontSize = 21.sp,
+                    color = colors.ink,
+                )
+            },
+            text = {
+                Text(
+                    text = when {
+                        err != null -> err
+                        hasNewer -> updateInfo!!.releaseNotes.joinToString("\n") { "• $it" }
+                            .ifBlank { "新版本已发布，前往 GitHub Releases 下载更新。" }
+                        else -> "当前版本 v${BuildConfig.VERSION_NAME} 已是最新。"
+                    },
+                    style = type.sub,
+                    color = colors.ink2,
+                )
+            },
+            dismissButton = if (hasNewer) {
+                { TextButton(onClick = { updateResult = null }) { Text("稍后再说", color = colors.ink2) } }
+            } else null,
+            confirmButton = {
+                TextButton(onClick = {
+                    val url = updateInfo?.downloadUrl
+                    updateResult = null
+                    if (hasNewer && !url.isNullOrBlank() && url.startsWith("https://")) {
+                        onOpenExternalUrl(url)
+                    }
+                }) {
+                    Text(if (hasNewer) "前往下载" else "好的", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun OpenSourceCreditsScreen(
+    onBack: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val colors = SondyTheme.colors
+    val type = SondyTheme.typography
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.paper),
+    ) {
+        SondyTopBar(title = "开源致谢", onBack = onBack)
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(
+                start = SondyDimens.PagePad,
+                end = SondyDimens.PagePad,
+                top = 8.dp,
+                bottom = 44.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            item {
+                Text(
+                    text = "Sondy 得益于以下优秀开源项目与字体的支持。点击任意条目可访问对应的开源项目主页。",
+                    style = type.sub.copy(lineHeight = 21.sp),
+                    color = colors.ink2,
+                )
+            }
+
+            SondyOpenSourceCatalog.creditGroups.forEach { group ->
+                item(key = "header_${group.category}") {
+                    Text(
+                        text = group.category,
+                        style = type.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink3,
+                    )
+                }
+                items(group.items, key = { "${group.category}_${it.name}" }) { item ->
+                    Surface(
+                        onClick = { onOpenUrl(item.url) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.line),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = item.name,
+                                        style = type.head.copy(fontSize = 15.sp),
+                                        color = colors.ink,
+                                    )
+                                    SondyBadge(text = item.license, tone = BadgeTone.MUTED)
+                                }
+                                Text(
+                                    text = item.role,
+                                    style = type.caption.copy(lineHeight = 18.sp),
+                                    color = colors.ink2,
+                                )
+                            }
+                            SondyIcon(SondyIconName.Chevron, size = 16.dp, tint = colors.ink4)
+                        }
+                    }
                 }
             }
         }
@@ -483,7 +597,6 @@ fun LegalDocumentScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // Document Title & Metadata Header
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -503,12 +616,11 @@ fun LegalDocumentScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SondyBadge(text = "版本 ${document.version}", tone = BadgeTone.MUTED)
-                        SondyBadge(text = "生效：${document.effectiveDate}", tone = BadgeTone.OUTLINE)
+                        SondyBadge(text = "更新：${document.effectiveDate}", tone = BadgeTone.OUTLINE)
                     }
                 }
             }
 
-            // Key Summary Box
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -526,7 +638,7 @@ fun LegalDocumentScreen(
                         ) {
                             SondyIcon(SondyIconName.Info, size = 15.dp, tint = colors.accent)
                             Text(
-                                text = "核心要点提示",
+                                text = "核心原则",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.accent,
@@ -541,7 +653,6 @@ fun LegalDocumentScreen(
                 }
             }
 
-            // Numbered Legal Chapters
             itemsIndexed(document.sections) { index, section ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -573,16 +684,6 @@ fun LegalDocumentScreen(
                         HorizontalDivider(color = colors.line)
                     }
                 }
-            }
-
-            item {
-                Spacer(Modifier.height(8.dp))
-                SondyButton(
-                    text = "我已阅读并了解",
-                    style = ButtonStyle.PRIMARY,
-                    onClick = onBack,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }

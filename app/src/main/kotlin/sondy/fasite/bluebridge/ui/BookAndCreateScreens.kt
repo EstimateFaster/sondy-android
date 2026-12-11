@@ -37,7 +37,7 @@ import sondy.fasite.bluebridge.engine.BookExportFormat
 import sondy.fasite.bluebridge.engine.ChapterLiveProgress
 import sondy.fasite.bluebridge.engine.NarrationMode
 import sondy.fasite.bluebridge.engine.TaskState
-import sondy.fasite.bluebridge.network.dto.VoiceDto
+import sondy.fasite.bluebridge.coreengine.VoicePackEntry
 import sondy.fasite.bluebridge.player.PlayerUiState
 
 private enum class ChapterPickMode(val label: String) {
@@ -51,7 +51,7 @@ private enum class ChapterPickMode(val label: String) {
 fun BookDetailScreen(
     item: BookWithChapters?,
     roles: List<RoleBindingEntity>,
-    voices: List<VoiceDto> = emptyList(),
+    voices: List<VoicePackEntry> = emptyList(),
     auditionVoiceId: String? = null,
     chapterArtifacts: Map<String, ChapterArtifactEntity> = emptyMap(),
     chapterLiveProgress: Map<String, ChapterLiveProgress> = emptyMap(),
@@ -68,8 +68,8 @@ fun BookDetailScreen(
     onRetryChapter: (String, String) -> Unit,
     onOpenRoles: (String) -> Unit,
     onUpdateNarrationMode: (String, NarrationMode) -> Unit = { _, _ -> },
-    onAssignNarrator: (String, VoiceDto) -> Unit = { _, _ -> },
-    onToggleVoiceAudition: (VoiceDto) -> Unit = {},
+    onAssignNarrator: (String, VoicePackEntry) -> Unit = { _, _ -> },
+    onToggleVoiceAudition: (VoicePackEntry) -> Unit = {},
     onRandomizeCover: (String) -> Unit,
     onImportCoverImage: (Uri) -> Unit,
     onRenameBook: (String, String) -> Unit,
@@ -220,7 +220,7 @@ fun BookDetailScreen(
                         }
                         val statusLine: Pair<String, Color>? = when {
                             isRunning -> "正在后台准备音频" to colors.accent
-                            taskState == TaskState.WAITING_QUOTA -> "等待额度恢复" to colors.ochre
+                            taskState == TaskState.WAITING_NETWORK -> "网络暂不可用" to colors.ochre
                             taskState == TaskState.PAUSED -> "已暂停 · 已完成 ${item.doneCount} 章" to colors.ink3
                             allDone -> "全书已就绪，随时可听" to colors.ok
                             item.doneCount > 0 -> "已就绪 ${item.doneCount} / ${item.totalCount} 章" to colors.ink2
@@ -324,7 +324,7 @@ fun BookDetailScreen(
             // 3. Understated Interruption Notice (only when stopped with error)
             if (showErrorStrip && task != null) {
                 item {
-                    val accentBarColor = if (taskState == TaskState.WAITING_QUOTA) colors.ochre else colors.danger
+                    val accentBarColor = if (taskState == TaskState.WAITING_NETWORK) colors.ochre else colors.danger
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = colors.surface,
@@ -351,7 +351,6 @@ fun BookDetailScreen(
                             ) {
                                 Text(
                                     text = when (taskState) {
-                                        TaskState.WAITING_QUOTA -> "内置额度已用完"
                                         TaskState.WAITING_NETWORK -> "网络暂不可用"
                                         else -> "制作已中断"
                                     },
@@ -702,8 +701,8 @@ fun BookDetailScreen(
                         val narratorVoices = voices.sortedByDescending { it.narratorEligible }
                         items(narratorVoices, key = { it.voiceId }) { voice ->
                             val selected = voice.providerVoiceId == item.book.narratorVoiceId ||
-                                voice.voiceId == item.book.narratorVoiceId
-                            val playing = auditionVoiceId == voice.voiceId
+                                voice.id == item.book.narratorVoiceId
+                            val playing = auditionVoiceId == voice.id
                             val hasPreview = !voice.previewUrl.isNullOrBlank()
                             Surface(
                                 onClick = {
@@ -722,7 +721,7 @@ fun BookDetailScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(voice.name, style = type.head.copy(fontSize = 14.5.sp), color = colors.ink)
                                         Text(
-                                            voice.tags.filterNot { it.contains('_') }.joinToString(" · ").ifBlank { voice.locale },
+                                            voice.tags.filterNot { it.contains('_') }.joinToString(" · ").ifBlank { voice.providerVoiceId },
                                             style = type.caption,
                                             color = colors.ink3,
                                             maxLines = 1,
@@ -1482,7 +1481,7 @@ fun CreateConfirmScreen(
     onAutoSplit: () -> Unit,
     onUpdateSelection: (Set<Int>) -> Unit,
     onUpdateMode: (NarrationMode) -> Unit,
-    onSelectVoice: (VoiceDto) -> Unit,
+    onSelectVoice: (VoicePackEntry) -> Unit,
     onRandomizeCover: () -> Unit,
     onImportCover: (Uri) -> Unit,
     onOpenModels: () -> Unit,
@@ -1668,26 +1667,7 @@ fun CreateConfirmScreen(
                 }
             }
 
-            if (uiState.exhaustedQuotaWindows.isNotEmpty() && ((llm?.isBuiltin != false) || (tts?.isBuiltin != false))) {
-                item {
-                    Surface(shape = RoundedCornerShape(16.dp), color = colors.warnSoft) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SondyIcon(SondyIconName.Timer, size = 18.dp, tint = colors.warn)
-                            Column {
-                                Text("内置使用额度已用完", style = type.sub.copy(fontWeight = FontWeight.SemiBold), color = colors.warn)
-                                Text("恢复后需手动继续，不会自动消耗额度。", style = type.caption, color = colors.warn)
-                            }
-                        }
-                    }
-                }
-            }
-
-            val usingCustomModels = (llm?.isBuiltin == false) && (tts?.isBuiltin == false)
-            if (!uiState.builtinGenerationEnabled && !usingCustomModels && !BuildConfig.ENABLE_DEBUG_TOOLS) {
+            if (!uiState.hasReadyTts || (draft.narrationMode == NarrationMode.MULTI_ROLE && !uiState.hasReadyLlm)) {
                 item {
                     Surface(shape = RoundedCornerShape(16.dp), color = colors.paper2) {
                         Row(
@@ -1697,7 +1677,7 @@ fun CreateConfirmScreen(
                         ) {
                             SondyIcon(SondyIconName.Info, size = 18.dp, tint = colors.ink2)
                             Text(
-                                text = "内置音频服务暂未开启，确认后将先保存作品到书库；也可在设置中配置自定义引擎。",
+                                text = "尚未完整配置模型 API 密钥，确认后将先保存作品到本地书库，可随时在「模型管理」配置后开始生成。",
                                 style = type.caption,
                                 color = colors.ink2,
                             )
@@ -1845,7 +1825,7 @@ fun CreateConfirmScreen(
                     Spacer(Modifier.height(12.dp))
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(uiState.voices, key = { it.voiceId }) { voice ->
-                            val selected = voice.providerVoiceId == draft.narratorVoiceId || voice.voiceId == draft.narratorVoiceId
+                            val selected = voice.providerVoiceId == draft.narratorVoiceId || voice.id == draft.narratorVoiceId
                             Surface(
                                 onClick = {
                                     onSelectVoice(voice)
@@ -1861,7 +1841,7 @@ fun CreateConfirmScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(voice.name, style = type.head.copy(fontSize = 15.sp), color = colors.ink)
-                                        Text(voice.tags.joinToString(" · ").ifBlank { voice.locale }, style = type.caption, color = colors.ink3)
+                                        Text(voice.tags.joinToString(" · ").ifBlank { voice.providerVoiceId }, style = type.caption, color = colors.ink3)
                                     }
                                     if (selected) SondyIcon(SondyIconName.Check, size = 18.dp, tint = colors.accent)
                                 }

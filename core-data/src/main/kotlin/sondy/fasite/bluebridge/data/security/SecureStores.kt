@@ -6,14 +6,6 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import sondy.fasite.bluebridge.network.StoredTokens
-import sondy.fasite.bluebridge.network.TokenStore
-import sondy.fasite.bluebridge.network.dto.QuotaDto
-import sondy.fasite.bluebridge.network.dto.SubscriptionDto
-import sondy.fasite.bluebridge.network.dto.UserDto
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -22,7 +14,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Hardware-backed Android Keystore AES-256-GCM encryption helper.
- * Used exclusively for OAuth session tokens, PKCE pending verifier, and user custom model API keys.
+ * Used exclusively for local user model API keys. Keys never leave the device.
  */
 class KeystoreCrypto(private val keyAlias: String = DEFAULT_ALIAS) {
 
@@ -72,126 +64,6 @@ class KeystoreCrypto(private val keyAlias: String = DEFAULT_ALIAS) {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val DEFAULT_ALIAS = "sondy_master_aes_gcm_v1"
-    }
-}
-
-@Serializable
-data class PendingOAuthState(
-    val loginId: String,
-    val codeVerifier: String,
-    val expiresAt: String,
-    val createdAtMs: Long,
-)
-
-@Serializable
-private data class EncryptedTokensPayload(
-    val accessToken: String,
-    val refreshToken: String,
-    val accessExpiresAt: String,
-    val refreshExpiresAt: String,
-    val userId: String,
-)
-
-class SecureSessionStore(
-    context: Context,
-    private val crypto: KeystoreCrypto = KeystoreCrypto(),
-) : TokenStore {
-
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
-
-    override suspend fun readTokens(): StoredTokens? = withContext(Dispatchers.IO) {
-        val raw = prefs.getString(KEY_TOKENS, null) ?: return@withContext null
-        val plain = crypto.decrypt(raw) ?: return@withContext null
-        runCatching {
-            val payload = json.decodeFromString(EncryptedTokensPayload.serializer(), plain)
-            StoredTokens(
-                accessToken = payload.accessToken,
-                refreshToken = payload.refreshToken,
-                accessExpiresAt = payload.accessExpiresAt,
-                refreshExpiresAt = payload.refreshExpiresAt,
-                userId = payload.userId,
-            )
-        }.getOrNull()
-    }
-
-    override suspend fun writeTokens(tokens: StoredTokens) = withContext(Dispatchers.IO) {
-        val payload = EncryptedTokensPayload(
-            accessToken = tokens.accessToken,
-            refreshToken = tokens.refreshToken,
-            accessExpiresAt = tokens.accessExpiresAt,
-            refreshExpiresAt = tokens.refreshExpiresAt,
-            userId = tokens.userId,
-        )
-        val encrypted = crypto.encrypt(json.encodeToString(payload))
-        prefs.edit().putString(KEY_TOKENS, encrypted).apply()
-    }
-
-    override suspend fun clearTokens() = withContext(Dispatchers.IO) {
-        prefs.edit()
-            .remove(KEY_TOKENS)
-            .remove(KEY_USER)
-            .remove(KEY_SUBSCRIPTION)
-            .remove(KEY_QUOTA)
-            .remove(KEY_PENDING_OAUTH)
-            .apply()
-    }
-
-    suspend fun saveCachedUser(user: UserDto) = withContext(Dispatchers.IO) {
-        val encrypted = crypto.encrypt(json.encodeToString(user))
-        prefs.edit().putString(KEY_USER, encrypted).apply()
-    }
-
-    suspend fun readCachedUser(): UserDto? = withContext(Dispatchers.IO) {
-        val raw = prefs.getString(KEY_USER, null) ?: return@withContext null
-        val plain = crypto.decrypt(raw) ?: return@withContext null
-        runCatching { json.decodeFromString(UserDto.serializer(), plain) }.getOrNull()
-    }
-
-    suspend fun saveCachedSubscription(subscription: SubscriptionDto) = withContext(Dispatchers.IO) {
-        val encrypted = crypto.encrypt(json.encodeToString(subscription))
-        prefs.edit().putString(KEY_SUBSCRIPTION, encrypted).apply()
-    }
-
-    suspend fun readCachedSubscription(): SubscriptionDto? = withContext(Dispatchers.IO) {
-        val raw = prefs.getString(KEY_SUBSCRIPTION, null) ?: return@withContext null
-        val plain = crypto.decrypt(raw) ?: return@withContext null
-        runCatching { json.decodeFromString(SubscriptionDto.serializer(), plain) }.getOrNull()
-    }
-
-    suspend fun saveCachedQuota(quota: QuotaDto) = withContext(Dispatchers.IO) {
-        val encrypted = crypto.encrypt(json.encodeToString(quota))
-        prefs.edit().putString(KEY_QUOTA, encrypted).apply()
-    }
-
-    suspend fun readCachedQuota(): QuotaDto? = withContext(Dispatchers.IO) {
-        val raw = prefs.getString(KEY_QUOTA, null) ?: return@withContext null
-        val plain = crypto.decrypt(raw) ?: return@withContext null
-        runCatching { json.decodeFromString(QuotaDto.serializer(), plain) }.getOrNull()
-    }
-
-    suspend fun savePendingOAuth(state: PendingOAuthState) = withContext(Dispatchers.IO) {
-        val encrypted = crypto.encrypt(json.encodeToString(state))
-        prefs.edit().putString(KEY_PENDING_OAUTH, encrypted).apply()
-    }
-
-    suspend fun readPendingOAuth(): PendingOAuthState? = withContext(Dispatchers.IO) {
-        val raw = prefs.getString(KEY_PENDING_OAUTH, null) ?: return@withContext null
-        val plain = crypto.decrypt(raw) ?: return@withContext null
-        runCatching { json.decodeFromString(PendingOAuthState.serializer(), plain) }.getOrNull()
-    }
-
-    suspend fun clearPendingOAuth() = withContext(Dispatchers.IO) {
-        prefs.edit().remove(KEY_PENDING_OAUTH).apply()
-    }
-
-    companion object {
-        private const val PREFS_NAME = "sondy_secure_session_v1"
-        private const val KEY_TOKENS = "enc_tokens"
-        private const val KEY_USER = "enc_user"
-        private const val KEY_SUBSCRIPTION = "enc_subscription"
-        private const val KEY_QUOTA = "enc_quota"
-        private const val KEY_PENDING_OAUTH = "enc_pending_oauth"
     }
 }
 

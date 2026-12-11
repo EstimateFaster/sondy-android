@@ -11,13 +11,11 @@ object GenerationStateMachine {
     fun canPause(state: TaskState): Boolean =
         state == TaskState.QUEUED ||
             state == TaskState.RUNNING ||
-            state == TaskState.WAITING_QUOTA ||
             state == TaskState.WAITING_NETWORK
 
     fun canResume(state: TaskState): Boolean =
         state == TaskState.PAUSED ||
-            state == TaskState.WAITING_QUOTA ||
-            state == TaskState.WAITING_ENTITLEMENT
+            state == TaskState.WAITING_NETWORK
 
     fun canRetryFailedChapter(state: TaskState): Boolean =
         state == TaskState.FAILED
@@ -26,15 +24,12 @@ object GenerationStateMachine {
         !state.isTerminal()
 
     /**
-     * Quota recovery NEVER auto-resumes a waiting task; the user must explicitly invoke resume().
-     * Similarly, background network recovery NEVER overrides a manual PAUSED state.
+     * Background network recovery NEVER overrides a manual PAUSED state.
      */
     fun onNetworkRestored(current: TaskState): TaskState = when (current) {
         TaskState.WAITING_NETWORK -> TaskState.RUNNING
         else -> current
     }
-
-    fun onQuotaRecovered(current: TaskState): TaskState = current
 
     fun validateNoChapterOverlap(
         bookId: String,

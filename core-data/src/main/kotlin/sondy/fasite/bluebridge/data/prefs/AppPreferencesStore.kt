@@ -3,11 +3,10 @@ package sondy.fasite.bluebridge.data.prefs
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
-import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -39,9 +38,15 @@ data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val libraryViewMode: LibraryViewMode = LibraryViewMode.GRID,
     val playbackSpeed: Float = 1.0f,
-    val lastSyncEpochMs: Long = 0L,
-    val seenAnnouncementIds: Set<String> = emptySet(),
-)
+    val onboardingCompleted: Boolean = false,
+    val activeVoicePackId: String = DEFAULT_VOICE_PACK_ID,
+    val defaultNarrationMode: String = "MULTI_ROLE",
+    val autoPlayOnReady: Boolean = true,
+) {
+    companion object {
+        const val DEFAULT_VOICE_PACK_ID = "builtin_qwen_default"
+    }
+}
 
 class AppPreferencesStore(private val context: Context) {
 
@@ -50,8 +55,12 @@ class AppPreferencesStore(private val context: Context) {
             themeMode = ThemeMode.fromRaw(prefs[KEY_THEME]),
             libraryViewMode = LibraryViewMode.fromRaw(prefs[KEY_LIBRARY_VIEW]),
             playbackSpeed = prefs[KEY_SPEED] ?: 1.0f,
-            lastSyncEpochMs = prefs[KEY_LAST_SYNC] ?: 0L,
-            seenAnnouncementIds = prefs[KEY_SEEN_ANNOUNCEMENTS] ?: emptySet(),
+            onboardingCompleted = prefs[KEY_ONBOARDING_DONE] ?: false,
+            activeVoicePackId = prefs[KEY_ACTIVE_VOICE_PACK]?.takeIf { it.isNotBlank() }
+                ?: AppPreferences.DEFAULT_VOICE_PACK_ID,
+            defaultNarrationMode = prefs[KEY_DEFAULT_NARRATION_MODE]?.takeIf { it.isNotBlank() }
+                ?: "MULTI_ROLE",
+            autoPlayOnReady = prefs[KEY_AUTO_PLAY_ON_READY] ?: true,
         )
     }
 
@@ -67,23 +76,29 @@ class AppPreferencesStore(private val context: Context) {
         context.sondyPrefsDataStore.edit { it[KEY_SPEED] = speed }
     }
 
-    suspend fun setLastSyncEpochMs(epochMs: Long) {
-        context.sondyPrefsDataStore.edit { it[KEY_LAST_SYNC] = epochMs }
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.sondyPrefsDataStore.edit { it[KEY_ONBOARDING_DONE] = completed }
     }
 
-    suspend fun markAnnouncementSeen(announcementId: String) {
-        if (announcementId.isBlank()) return
-        context.sondyPrefsDataStore.edit { prefs ->
-            val current = prefs[KEY_SEEN_ANNOUNCEMENTS] ?: emptySet()
-            prefs[KEY_SEEN_ANNOUNCEMENTS] = current + announcementId
-        }
+    suspend fun setActiveVoicePackId(packId: String) {
+        context.sondyPrefsDataStore.edit { it[KEY_ACTIVE_VOICE_PACK] = packId }
+    }
+
+    suspend fun setDefaultNarrationMode(mode: String) {
+        context.sondyPrefsDataStore.edit { it[KEY_DEFAULT_NARRATION_MODE] = mode }
+    }
+
+    suspend fun setAutoPlayOnReady(enabled: Boolean) {
+        context.sondyPrefsDataStore.edit { it[KEY_AUTO_PLAY_ON_READY] = enabled }
     }
 
     companion object {
         private val KEY_THEME = stringPreferencesKey("theme_mode")
         private val KEY_LIBRARY_VIEW = stringPreferencesKey("library_view_mode")
         private val KEY_SPEED = floatPreferencesKey("playback_speed")
-        private val KEY_LAST_SYNC = longPreferencesKey("last_sync_epoch_ms")
-        private val KEY_SEEN_ANNOUNCEMENTS = stringSetPreferencesKey("seen_announcement_ids")
+        private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_completed")
+        private val KEY_ACTIVE_VOICE_PACK = stringPreferencesKey("active_voice_pack_id")
+        private val KEY_DEFAULT_NARRATION_MODE = stringPreferencesKey("default_narration_mode")
+        private val KEY_AUTO_PLAY_ON_READY = booleanPreferencesKey("auto_play_on_ready")
     }
 }

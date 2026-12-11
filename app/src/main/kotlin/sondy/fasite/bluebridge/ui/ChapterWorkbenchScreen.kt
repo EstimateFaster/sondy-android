@@ -634,7 +634,7 @@ private fun SegmentEditBottomSheet(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        VoicePool.CHARACTER_CATEGORIES.take(18).forEach { spec ->
+                        VoicePool.activeSpecs().filter { it.category != VoicePool.NARRATOR_CATEGORY }.take(24).forEach { spec ->
                             val isSel = newCharCategory == spec.category
                             Surface(
                                 onClick = { newCharCategory = spec.category },
