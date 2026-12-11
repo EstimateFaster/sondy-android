@@ -45,7 +45,6 @@ import sondy.fasite.bluebridge.SondyApplication
 import sondy.fasite.bluebridge.SondyUiState
 import sondy.fasite.bluebridge.coreengine.SondyVoicePack
 import sondy.fasite.bluebridge.designsystem.*
-import sondy.fasite.bluebridge.engine.BookExportFormat
 import sondy.fasite.bluebridge.player.PlayerUiState
 
 object SondyRoutes {
@@ -344,29 +343,6 @@ private fun MainAppScaffold(
         }
     }
 
-    // Audio Export SAF launcher
-    var pendingAudioExport by remember { mutableStateOf<Pair<String, BookExportFormat>?>(null) }
-    val audioExportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("audio/*"),
-    ) { destUri ->
-        val req = pendingAudioExport
-        pendingAudioExport = null
-        if (destUri != null && req != null) {
-            viewModel.exportBookAudioToUri(context, req.first, req.second, destUri) { _, msg ->
-                viewModel.showToast(msg)
-            }
-        }
-    }
-
-    // Cover image picker
-    var coverPickerBookId by remember { mutableStateOf<String?>(null) }
-    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            viewModel.startCoverCrop(uri, coverPickerBookId)
-            navController.navigate(SondyRoutes.COVER_CROP)
-        }
-    }
-
     val tabOrder: (String?) -> Int? = { r ->
         when (r) {
             SondyRoutes.HOME -> 0
@@ -443,11 +419,15 @@ private fun MainAppScaffold(
             composable(SondyRoutes.LIBRARY) {
                 LibraryScreen(
                     uiState = uiState,
-                    playerState = playerState,
+                    hasMiniPlayer = showMiniPlayer,
+                    onToggleViewMode = { viewModel.setLibraryViewMode(it) },
                     onOpenImport = launchDirectImport,
-                    onSetViewMode = { viewModel.setLibraryViewMode(it) },
+                    onLoadDebugSample = {
+                        viewModel.createDebugSampleBook { bookId ->
+                            navController.navigate(SondyRoutes.book(bookId))
+                        }
+                    },
                     onOpenBook = { navController.navigate(SondyRoutes.book(it)) },
-                    onDeleteBook = { viewModel.deleteBook(it) },
                     onReorderBooks = { viewModel.reorderLibraryBooks(it) },
                 )
             }
@@ -469,12 +449,12 @@ private fun MainAppScaffold(
             composable(SondyRoutes.IMPORT) {
                 ImportTxtScreen(
                     onBack = { navController.popBackStack() },
-                    onImportFile = { uri, charset, onError ->
+                    onImportUri = { uri, charset, onSuccess, onError ->
                         viewModel.importTxtUri(
                             context = context,
                             uri = uri,
                             charsetOption = charset,
-                            onImported = { navController.navigate(SondyRoutes.CREATE) },
+                            onImported = onSuccess,
                             onError = onError,
                         )
                     },
@@ -485,6 +465,7 @@ private fun MainAppScaffold(
                             }
                         }
                     },
+                    onImportedSuccess = { navController.navigate(SondyRoutes.CREATE) },
                 )
             }
 
@@ -492,18 +473,18 @@ private fun MainAppScaffold(
                 CreateConfirmScreen(
                     uiState = uiState,
                     onBack = { navController.popBackStack() },
-                    onTitleChange = { viewModel.updateDraftTitle(it) },
-                    onSelectionChange = { viewModel.updateDraftSelection(it) },
+                    onUpdateTitle = { viewModel.updateDraftTitle(it) },
                     onAutoSplit = { viewModel.autoSplitDraftChapters() },
-                    onNarrationModeChange = { viewModel.updateDraftNarrationMode(it) },
+                    onUpdateSelection = { viewModel.updateDraftSelection(it) },
+                    onUpdateMode = { viewModel.updateDraftNarrationMode(it) },
                     onSelectVoice = { v -> viewModel.updateDraftNarratorVoice(v.providerVoiceId, v.name) },
                     onRandomizeCover = { viewModel.randomizeDraftCover() },
-                    onPickCoverImage = {
-                        coverPickerBookId = null
-                        coverPicker.launch("image/*")
+                    onImportCover = { uri ->
+                        viewModel.startCoverCrop(uri, null)
+                        navController.navigate(SondyRoutes.COVER_CROP)
                     },
                     onOpenModels = { navController.navigate(SondyRoutes.MODELS) },
-                    onConfirmCreate = {
+                    onConfirmStart = {
                         viewModel.confirmCreateBook(
                             onSavedAndQueued = { bookId ->
                                 navController.navigate(SondyRoutes.generating(bookId)) {
@@ -533,58 +514,58 @@ private fun MainAppScaffold(
                     roles = roles,
                     voices = uiState.voices,
                     auditionVoiceId = auditionVoiceId,
-                    playerState = playerState,
                     chapterArtifacts = uiState.chapterArtifacts,
                     chapterLiveProgress = chapterLiveProgress,
+                    playerState = playerState,
+                    hasMiniPlayer = showMiniPlayer,
                     onBack = { navController.popBackStack() },
-                    onSmartListen = { targetChapterId ->
+                    onOpenGenerating = { navController.navigate(SondyRoutes.generating(it)) },
+                    onOpenChapterWorkbench = { bid, chId ->
+                        viewModel.openChapterWorkbench(bid, chId)
+                        navController.navigate(SondyRoutes.chapter(bid, chId))
+                    },
+                    onSmartListen = { bid, targetChapterId ->
                         viewModel.startSmartListen(
-                            bookId = bookId,
+                            bookId = bid,
                             targetChapterId = targetChapterId,
                             onPlayNow = { navController.navigate(SondyRoutes.PLAYER) },
                             onNeedModelConfig = { navController.navigate(SondyRoutes.MODELS) },
                         )
                     },
-                    onPlayChapter = { chId ->
-                        if (viewModel.playBookChapter(bookId, chId)) {
-                            navController.navigate(SondyRoutes.PLAYER)
-                        }
-                    },
-                    onOpenChapterWorkbench = { chId ->
-                        viewModel.openChapterWorkbench(bookId, chId)
-                        navController.navigate(SondyRoutes.chapter(bookId, chId))
-                    },
-                    onStartCustomGeneration = { chapterIds, mode, forceReparse ->
+                    onStartChapters = { bid, chapterIds ->
                         viewModel.startCustomGeneration(
-                            bookId = bookId,
+                            bookId = bid,
                             chapterIds = chapterIds,
-                            mode = mode,
-                            forceReparse = forceReparse,
+                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.FULL,
+                            forceReparse = false,
                             onNeedModelConfig = { navController.navigate(SondyRoutes.MODELS) },
                         )
                     },
-                    onUpdateNarrationMode = { mode -> viewModel.updateBookNarrationMode(bookId, mode) },
-                    onAssignNarrator = { bid, voice -> viewModel.assignNarratorVoice(bid, voice) },
-                    onToggleVoiceAudition = { voice -> viewModel.toggleVoiceAudition(voice) },
-                    onOpenGenerating = { navController.navigate(SondyRoutes.generating(bookId)) },
                     onPauseTask = { viewModel.pauseTask(it) },
                     onResumeTask = { viewModel.resumeTask(it) },
-                    onOpenRoles = { navController.navigate(SondyRoutes.roles(bookId)) },
-                    onRename = { viewModel.renameBook(bookId, it) },
-                    onRandomizeCover = { viewModel.randomizeBookCover(bookId) },
-                    onPickCoverImage = {
-                        coverPickerBookId = bookId
-                        coverPicker.launch("image/*")
+                    onPlayChapter = { bid, chId ->
+                        if (viewModel.playBookChapter(bid, chId)) {
+                            navController.navigate(SondyRoutes.PLAYER)
+                        }
                     },
-                    onExportAudio = { format ->
-                        val safeTitle = (item?.book?.title ?: "sondy_audiobook")
-                            .replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
-                            .take(48)
-                        pendingAudioExport = bookId to format
-                        audioExportLauncher.launch("$safeTitle.${format.extension}")
+                    onRetryChapter = { taskId, chId -> viewModel.retryChapter(taskId, chId) },
+                    onOpenRoles = { navController.navigate(SondyRoutes.roles(it)) },
+                    onUpdateNarrationMode = { bid, mode -> viewModel.updateBookNarrationMode(bid, mode) },
+                    onAssignNarrator = { bid, voice -> viewModel.assignNarratorVoice(bid, voice) },
+                    onToggleVoiceAudition = { voice -> viewModel.toggleVoiceAudition(voice) },
+                    onRandomizeCover = { viewModel.randomizeBookCover(it) },
+                    onImportCoverImage = { uri ->
+                        viewModel.startCoverCrop(uri, bookId)
+                        navController.navigate(SondyRoutes.COVER_CROP)
                     },
-                    onDeleteBook = {
-                        viewModel.deleteBook(bookId)
+                    onRenameBook = { bid, title -> viewModel.renameBook(bid, title) },
+                    onExportAudioToUri = { format, destUri ->
+                        viewModel.exportBookAudioToUri(context, bookId, format, destUri) { _, msg ->
+                            viewModel.showToast(msg)
+                        }
+                    },
+                    onDeleteBook = { bid ->
+                        viewModel.deleteBook(bid)
                         navController.popBackStack()
                     },
                 )
@@ -599,6 +580,7 @@ private fun MainAppScaffold(
             ) { entry ->
                 val bookId = entry.arguments?.getString("bookId").orEmpty()
                 val chapterId = entry.arguments?.getString("chapterId").orEmpty()
+                val isBookBusy = uiState.activeTaskBooks.any { it.book.bookId == bookId }
                 LaunchedEffect(bookId, chapterId) {
                     if (uiState.chapterWorkbench?.chapterId != chapterId) {
                         viewModel.openChapterWorkbench(bookId, chapterId)
@@ -608,48 +590,41 @@ private fun MainAppScaffold(
                     workbench = uiState.chapterWorkbench,
                     loading = uiState.workbenchLoading,
                     liveProgress = chapterLiveProgress[chapterId],
+                    auditionVoiceId = auditionVoiceId,
                     auditioningSegmentId = uiState.auditioningSegmentId,
-                    playingKey = auditionVoiceId,
+                    isTaskBusyForBook = isBookBusy,
+                    hasMiniPlayer = showMiniPlayer,
                     onBack = {
                         viewModel.closeChapterWorkbench()
                         navController.popBackStack()
                     },
-                    onParseScript = { forceReparse ->
+                    onGenerateChapter = {
                         viewModel.startCustomGeneration(
                             bookId = bookId,
                             chapterIds = listOf(chapterId),
-                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.PARSE_ONLY,
-                            forceReparse = forceReparse,
-                            onNeedModelConfig = { navController.navigate(SondyRoutes.MODELS) },
-                        )
-                    },
-                    onSynthesizeChapter = {
-                        viewModel.startCustomGeneration(
-                            bookId = bookId,
-                            chapterIds = listOf(chapterId),
-                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.RENDER_ONLY,
+                            mode = sondy.fasite.bluebridge.engine.GenerationRunMode.FULL,
                             forceReparse = false,
                             onNeedModelConfig = { navController.navigate(SondyRoutes.MODELS) },
                         )
                     },
-                    onPlayFullChapter = {
+                    onPlayWholeChapter = {
                         if (viewModel.playBookChapter(bookId, chapterId)) {
                             navController.navigate(SondyRoutes.PLAYER)
                         }
                     },
-                    onPlayCachedSegments = { startSegId ->
-                        viewModel.playWorkbenchCachedSegments(bookId, chapterId, startSegId)
+                    onPlayAllCachedSegments = {
+                        viewModel.playWorkbenchCachedSegments(bookId, chapterId, null)
                     },
                     onAuditionSegment = { segId, forceRegen ->
                         viewModel.auditionWorkbenchSegment(bookId, chapterId, segId, forceRegen)
                     },
-                    onUpdateSegment = { segId, speakerId, emotion, newText ->
+                    onSaveSegmentEdit = { segId, speakerId, emotion, newText ->
                         viewModel.updateWorkbenchSegment(bookId, chapterId, segId, speakerId, emotion, newText)
                     },
                     onAddCharacterAndAssign = { segId, name, voiceCat, emotion ->
                         viewModel.addCharacterAndAssignSegment(bookId, chapterId, segId, name, voiceCat, emotion)
                     },
-                    onStopAudition = { viewModel.stopVoiceAudition() },
+                    onOpenRoles = { navController.navigate(SondyRoutes.roles(bookId)) },
                 )
             }
 
@@ -659,8 +634,10 @@ private fun MainAppScaffold(
             ) { entry ->
                 val bookId = entry.arguments?.getString("bookId").orEmpty()
                 val item = uiState.books.firstOrNull { it.book.bookId == bookId }
-                GeneratingScreen(
+                val roles by remember(bookId) { viewModel.observeRolesForBook(bookId) }.collectAsState(initial = emptyList())
+                GeneratingTaskScreen(
                     item = item,
+                    roles = roles,
                     chapterLiveProgress = chapterLiveProgress,
                     onBack = { navController.popBackStack() },
                     onPause = { viewModel.pauseTask(it) },
@@ -672,10 +649,12 @@ private fun MainAppScaffold(
                             navController.navigate(SondyRoutes.PLAYER)
                         }
                     },
-                    onOpenChapterWorkbench = { chId ->
-                        viewModel.openChapterWorkbench(bookId, chId)
-                        navController.navigate(SondyRoutes.chapter(bookId, chId))
+                    onOpenBook = { navController.navigate(SondyRoutes.book(it)) },
+                    onOpenChapterWorkbench = { bid, chId ->
+                        viewModel.openChapterWorkbench(bid, chId)
+                        navController.navigate(SondyRoutes.chapter(bid, chId))
                     },
+                    onOpenRoles = { navController.navigate(SondyRoutes.roles(it)) },
                 )
             }
 
@@ -702,20 +681,31 @@ private fun MainAppScaffold(
             }
 
             composable(SondyRoutes.PLAYER) {
-                PlayerScreen(
+                val activeBookChapters = uiState.books.firstOrNull { it.book.bookId == playerState.bookId }?.chapters.orEmpty()
+                FullPlayerScreen(
                     playerState = playerState,
-                    onBack = { navController.popBackStack() },
+                    onDismiss = { navController.popBackStack() },
+                    onOpenBook = { bid -> navController.navigate(SondyRoutes.book(bid)) },
                     onTogglePlay = { app.audioPlayer.togglePlayPause() },
                     onSeekTo = { app.audioPlayer.seekTo(it) },
                     onSeekBy = { app.audioPlayer.seekBy(it) },
-                    onPrevious = { app.audioPlayer.previousChapter() },
-                    onNext = { app.audioPlayer.nextChapter() },
-                    onSelectChapter = { chId ->
+                    onPrevChapter = { app.audioPlayer.previousChapter() },
+                    onNextChapter = { app.audioPlayer.nextChapter() },
+                    onSelectSpeed = { app.audioPlayer.setSpeed(it) },
+                    onSelectSleepTimer = { app.audioPlayer.setSleepTimerMinutes(it) },
+                    onSelectQueueChapter = { chId ->
                         val bid = playerState.bookId
                         if (bid.isNotBlank()) viewModel.playBookChapter(bid, chId)
                     },
-                    onSetSpeed = { app.audioPlayer.setSpeed(it) },
-                    onSetSleepTimer = { app.audioPlayer.setSleepTimerMinutes(it) },
+                    allBookChapters = activeBookChapters,
+                    onOpenRoles = { bid -> navController.navigate(SondyRoutes.roles(bid)) },
+                    onSmartListenChapter = { bid, chId ->
+                        viewModel.startSmartListen(
+                            bookId = bid,
+                            targetChapterId = chId,
+                            onNeedModelConfig = { navController.navigate(SondyRoutes.MODELS) },
+                        )
+                    },
                 )
             }
 
@@ -877,7 +867,7 @@ private fun MainAppScaffold(
                 } else {
                     CoverCropScreen(
                         sourceUri = pending.sourceUri,
-                        decodeBitmap = { uri -> viewModel.decodeCoverCropBitmap(context, uri) },
+                        onDecodeBitmap = { uri -> viewModel.decodeCoverCropBitmap(context, uri) },
                         onCancel = {
                             viewModel.cancelCoverCrop()
                             navController.popBackStack()
@@ -903,16 +893,18 @@ private fun MainAppScaffold(
                 .padding(bottom = if (showDock) 82.dp else 14.dp, start = 16.dp, end = 16.dp),
         ) {
             playerState.cover?.let { cover ->
-                SondyMiniPlayerBar(
-                    title = playerState.bookTitle,
-                    subtitle = playerState.chapterTitle.ifBlank { "第 ${playerState.chapterIndex} 章" },
+                SondyMiniPlayer(
+                    bookTitle = playerState.bookTitle,
+                    chapterLabel = playerState.chapterTitle.ifBlank { "第 ${playerState.chapterIndex} 章" },
                     cover = cover,
                     isPlaying = playerState.isPlaying,
                     progress = if (playerState.durationMs > 0L) {
                         (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
                     } else 0f,
-                    onClick = { navController.navigate(SondyRoutes.PLAYER) },
+                    onOpenPlayer = { navController.navigate(SondyRoutes.PLAYER) },
                     onTogglePlay = { app.audioPlayer.togglePlayPause() },
+                    onPrevious = { app.audioPlayer.previousChapter() },
+                    onNext = { app.audioPlayer.nextChapter() },
                 )
             }
         }

@@ -74,6 +74,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
 
 /**
@@ -1344,18 +1345,20 @@ class RealGenerationEngine(
             val ttsProfile = resolveModelProfile(ownerId, "TTS", null)
             val unit = RenderUnit(
                 unitId = "aud_${providerVoiceId.hashCode().toUInt().toString(16)}",
-                chapterId = "voice_audition",
-                orderIndex = 0,
+                index = 0,
+                segmentIds = listOf("aud_seg_0"),
                 kind = "dialogue",
-                speaker = "audition",
-                text = sampleText,
+                speakerId = "audition",
                 voiceId = providerVoiceId,
                 voiceCategory = voiceCategory.ifBlank { "custom" },
-                emotion = Emotion.NEUTRAL,
+                emotion = Emotion.NEUTRAL.wire,
                 speed = null,
+                text = sampleText,
+                ttsText = sampleText,
+                utf8Bytes = sampleText.toByteArray(Charsets.UTF_8).size,
                 pauseAfterMs = 0,
-                billingChars = RenderPlanner.qwenBillingChars(sampleText),
                 cacheKey = "aud_${ttsProfile.adapter}_${ttsProfile.modelName}_${providerVoiceId}_${sampleText.hashCode()}",
+                billingChars = RenderPlanner.qwenBillingChars(sampleText),
             )
             val cacheDir = storage.ttsCacheDir(ownerId)
             val results = synthesizeUnitBatch(ttsProfile, listOf(unit), cacheDir)

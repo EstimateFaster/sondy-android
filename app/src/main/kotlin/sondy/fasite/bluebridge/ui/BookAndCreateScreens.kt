@@ -699,7 +699,7 @@ fun BookDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val narratorVoices = voices.sortedByDescending { it.narratorEligible }
-                        items(narratorVoices, key = { it.voiceId }) { voice ->
+                        items(narratorVoices, key = { it.id }) { voice ->
                             val selected = voice.providerVoiceId == item.book.narratorVoiceId ||
                                 voice.id == item.book.narratorVoiceId
                             val playing = auditionVoiceId == voice.id
@@ -1695,7 +1695,7 @@ fun CreateConfirmScreen(
                     .padding(horizontal = SondyDimens.PagePad, vertical = 14.dp),
             ) {
                 SondyButton(
-                    text = if (BuildConfig.ENABLE_DEBUG_TOOLS || uiState.builtinGenerationEnabled) "开始生成" else "保存到书库",
+                    text = if (uiState.hasReadyTts && (draft.narrationMode == NarrationMode.SINGLE_NARRATOR || uiState.hasReadyLlm)) "开始生成" else "保存到书库",
                     style = ButtonStyle.ACCENT,
                     enabled = draft.selectedIndices.isNotEmpty(),
                     onClick = onConfirmStart,
@@ -1824,7 +1824,7 @@ fun CreateConfirmScreen(
                     Text("选择旁白音色", fontFamily = type.serifFamily, fontSize = 21.sp, color = colors.ink)
                     Spacer(Modifier.height(12.dp))
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(uiState.voices, key = { it.voiceId }) { voice ->
+                        items(uiState.voices, key = { it.id }) { voice ->
                             val selected = voice.providerVoiceId == draft.narratorVoiceId || voice.id == draft.narratorVoiceId
                             Surface(
                                 onClick = {

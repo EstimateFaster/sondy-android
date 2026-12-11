@@ -214,17 +214,18 @@ class SondyEmulatorScreenshotTest {
                             onCheckUpdates = {},
                         )
                         7 -> OpenSourceCreditsScreen(onBack = {}, onOpenUrl = {})
-                        else -> PlayerScreen(
+                        else -> FullPlayerScreen(
                             playerState = player,
-                            onBack = {},
+                            onDismiss = {},
+                            onOpenBook = {},
                             onTogglePlay = {},
                             onSeekTo = {},
                             onSeekBy = {},
-                            onPrevious = {},
-                            onNext = {},
-                            onSelectChapter = {},
-                            onSetSpeed = {},
-                            onSetSleepTimer = {},
+                            onPrevChapter = {},
+                            onNextChapter = {},
+                            onSelectSpeed = {},
+                            onSelectSleepTimer = {},
+                            onSelectQueueChapter = {},
                         )
                     }
                 }
