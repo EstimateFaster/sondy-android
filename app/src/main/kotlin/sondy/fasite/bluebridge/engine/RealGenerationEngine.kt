@@ -1351,7 +1351,7 @@ class RealGenerationEngine(
                 speakerId = "audition",
                 voiceId = providerVoiceId,
                 voiceCategory = voiceCategory.ifBlank { "custom" },
-                emotion = Emotion.NEUTRAL.wire,
+                emotion = "neutral",
                 speed = null,
                 text = sampleText,
                 ttsText = sampleText,

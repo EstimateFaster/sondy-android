@@ -155,7 +155,7 @@ class SondyEmulatorScreenshotTest {
                                 onOpenModels = {},
                             )
                             Box(modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
-                                SondyFloatingDock(currentTab = MainTab.HOME, onSelectTab = {})
+                                SondyFloatingDock(currentTab = MainTab.HOME, onSelectTab = {}, onCreateClick = {})
                             }
                         }
                         2 -> {
@@ -171,7 +171,7 @@ class SondyEmulatorScreenshotTest {
                                 onOpenExternalUrl = {},
                             )
                             Box(modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
-                                SondyFloatingDock(currentTab = MainTab.PROFILE, onSelectTab = {})
+                                SondyFloatingDock(currentTab = MainTab.PROFILE, onSelectTab = {}, onCreateClick = {})
                             }
                         }
                         3 -> ModelsScreen(

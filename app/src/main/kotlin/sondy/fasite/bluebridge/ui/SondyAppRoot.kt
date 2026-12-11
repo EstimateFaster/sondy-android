@@ -695,7 +695,7 @@ private fun MainAppScaffold(
                     onSelectSleepTimer = { app.audioPlayer.setSleepTimerMinutes(it) },
                     onSelectQueueChapter = { chId ->
                         val bid = playerState.bookId
-                        if (bid.isNotBlank()) viewModel.playBookChapter(bid, chId)
+                        if (!bid.isNullOrBlank()) viewModel.playBookChapter(bid, chId)
                     },
                     allBookChapters = activeBookChapters,
                     onOpenRoles = { bid -> navController.navigate(SondyRoutes.roles(bid)) },
@@ -928,6 +928,7 @@ private fun MainAppScaffold(
                             restoreState = true
                         }
                     },
+                    onCreateClick = launchDirectImport,
                 )
             }
         }
