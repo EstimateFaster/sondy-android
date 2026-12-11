@@ -84,6 +84,8 @@ sondy-android/
 
 ---
 
-## 开源致谢与第三方许可
+## 开源协议与第三方致谢
+
+本项目采用 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 开源协议发布。
 
 本项目依赖的开源组件与字体清单见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)（也可在应用内 **关于 Sondy → 开源致谢** 查看）。
